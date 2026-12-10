@@ -128,11 +128,12 @@
 - Evidence: `scripts/build-plugin.mjs`、`scripts/package-plugin.mjs`、`npm run build`、`npm run check:plugin` 和 GitHub Actions 干净构建检查。0.3.1 的 manifest 描述修复已完成。
 
 #### T5.3 — GitHub Release 与社区目录交付
-- Status: 0.4.6 已发布。Obsidian 社区插件详情和本地安装均已核对为 0.4.6。
+- Status: 0.4.7 已发布。干净构建与正式 Release 附件逐字节一致，插件已在隔离 Vault 验证加载。
 - Objective: 让每个版本以准确的 manifest 版本生成 GitHub Release，并满足 Obsidian Community 根目录校验
 - Acceptance: 根目录有 manifest、README 和 LICENSE。Release 标签与 `plugin/src/manifest-source.json` 的版本一致。资产包括 `main.js`、`manifest.json` 和可选的 `styles.css`。main 与 tag 工作流均从干净环境重建并检查镜像一致性。
 - Evidence: `.github/workflows/plugin-release.yml`, `package-lock.json`, `README.md`, `README.zh-CN.md`, `CONTRIBUTING.md`, `CONTRIBUTING.zh-CN.md`, `LICENSE`; workflow 已接入 locked install 与 release asset provenance attestation；官方规则以 `https://docs.obsidian.md/plugins/releasing/submit-plugin` 为准
 - 0.4.6 的正式发布资产已验证文件一致性与构建来源。已在 Issue #2 回复发布与使用方式。[GitHub Release 0.4.6](https://github.com/jinhefeng/One-Click-Publish/releases/tag/0.4.6) · [自动发布记录](https://github.com/jinhefeng/One-Click-Publish/actions/runs/48579313192) · [Issue #2 回复](https://github.com/jinhefeng/One-Click-Publish/issues/2#issuecomment-7591073045)
+- 0.4.7 标签推送前，主分支已通过 Node.js 22.23.5 的干净构建和测试。发布后下载两个附件比对内容并验证构建来源。[干净构建记录](https://github.com/jinhefeng/One-Click-Publish/actions/runs/48589038170) · [GitHub Release 0.4.7](https://github.com/jinhefeng/One-Click-Publish/releases/tag/0.4.7)
 
 ### T6 — 零星项目 / Miscellaneous
 - Status: 未开始
