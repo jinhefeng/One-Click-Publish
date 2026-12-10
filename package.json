@@ -1,6 +1,6 @@
 {
   "name": "obsidian-one-click-publish",
-  "version": "0.4.6",
+  "version": "0.4.7",
   "private": true,
   "description": "One-click publishing for active Obsidian Markdown notes through your Cloudflare Worker.",
   "author": "Jin Hefeng",
@@ -31,10 +31,11 @@
     "cf:provisioner:migrate:remote": "npx wrangler d1 migrations apply publish-note-provisioning --remote --config wrangler.provisioner.jsonc",
     "deploy": "npm run cf:migrate:remote && npx wrangler deploy",
     "check:plugin": "node scripts/check-plugin.mjs",
+    "build": "npm run build:plugin && npm run package:plugin",
     "build:plugin": "node scripts/build-plugin.mjs",
     "package:plugin": "node scripts/package-plugin.mjs",
     "sync:plugin": "node scripts/sync-plugin.mjs",
-    "update:plugin": "npm run build:plugin && npm run package:plugin && npm run check:plugin && npm run sync:plugin"
+    "update:plugin": "npm run build && npm run check:plugin && npm run sync:plugin"
   },
   "cloudflare": {
     "bindings": {
@@ -42,5 +43,8 @@
       "BOOTSTRAP_SECRET": { "description": "One-time secret used at /setup to create the first self-hosted account." },
       "PUBLIC_BASE_URL": { "description": "Optional public URL used when generating /s/{siteId} links; leave empty to use the Worker URL." }
     }
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
   }
 }

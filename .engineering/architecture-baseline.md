@@ -73,7 +73,7 @@ Compiler 不依赖 Obsidian UI 或 Cloudflare SDK；发布服务不解析 Markdo
 - Constraint: 自定义域名绑定只允许当前 Cloudflare 账户中处于 active 状态的 Zone；根域名和子域名均可用，但 v1 每个个人 Worker 只允许一个主域名，并在绑定根域名前明确提示可能影响整个 Zone 的请求路由。
 - Constraint: 自定义域名绑定/解绑使用独立的临时 OAuth 权限；管理 access token 只存在于内存并在操作结束后尝试 revoke；插件只持久化域名、Zone 和 Worker origin，不保存 Cloudflare 管理 Token。
 - Compatibility requirement: 发布请求通过自定义域名到达 Worker 时，Worker 使用当前请求 origin 生成分享链接；解绑或未绑定时继续使用 workers.dev origin。
-- Constraint: `plugin/manifest.json` 和 `plugin/main.js` 是插件发布源；根目录镜像、Release 暂存包和 Vault runtime 必须由同一同步流程生成，不能手工维护漂移副本。
+- Constraint: `plugin/src/` 保存运行时和 manifest 源文件。`npm run build` 从源码生成插件安装文件、根目录镜像和 Release 暂存包，验证后再同步 Vault。
 - Constraint: Obsidian Release 只允许 `main.js`、`manifest.json` 和可选 `styles.css`；`src/`、`server/`、`plugin/`、`plugin/compiler.js` 和测试文件不属于安装资产。
 - Constraint: 个人 D1-only 上传按 1 MB 分片，单个对象最大 20 MB；这是 D1 BLOB 2 MB 上限与 Workers Free 每次调用 D1 查询上限下的保守边界。
 - Compatibility requirement: `server/provisioner`、`wrangler.provisioner.jsonc` 和 provisioning D1 仅作为旧安装的兼容/高级运维代码，不得成为插件默认路径。

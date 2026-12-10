@@ -6,15 +6,15 @@ This document is for maintainers and contributors. For the user-facing plugin gu
 
 ## Project boundaries
 
-- `plugin/manifest.json` is the canonical plugin manifest.
-- `plugin/main.js` is the self-contained Obsidian runtime entry point.
+- `plugin/src/manifest-source.json` is the canonical manifest. `plugin/src/runtime.js` is the runtime source.
+- `plugin/manifest.json` and the self-contained `plugin/main.js` are generated installation files.
 - `plugin/compiler.js` is a development/reference compiler and is not loaded by the runtime or shipped as a plugin asset.
 - `src/`, `server/`, and `tests/` support development and publishing infrastructure; they are not Obsidian installation files.
 - The plugin ID is permanently `one-click-publish`; the development Vault runtime directory is `.obsidian/plugins/one-click-publish/`.
 
 ## Prerequisites
 
-Use Node.js 26 or a Node.js version with TypeScript type-stripping support. Install the repository dependencies before running the checks.
+CI uses Node.js 22.23.5, the runtime used by Obsidian build verification. Install the locked dependencies with `npm ci` before building.
 
 ## Local development
 
@@ -45,13 +45,15 @@ The test suite starts local HTTP listeners. A sandbox that blocks loopback bindi
 
 ## Plugin packaging
 
-Only edit `plugin/manifest.json` and `plugin/main.js` as plugin release sources. After changing either file:
+After changing the plugin sources, use the maintainer synchronization command.
 
 ```bash
 npm run update:plugin
 ```
 
-This command builds the embedded Worker artifact, generates the root `manifest.json` and `main.js` mirrors, prepares `dist/obsidian-release/`, checks byte parity, and syncs the runtime into the repository's `Vault/`. Set `OBSIDIAN_VAULT_PATH` to also sync a separate test vault.
+`npm run build` generates the embedded Worker and installation files, populates the root mirrors, and stages the Release assets under `dist/obsidian-release/`. It works when previous installation files are absent. The install uses the esbuild version pinned in `package-lock.json`.
+
+`npm run update:plugin` runs the production build, checks the generated files, and syncs the repository's `Vault/`. Set `OBSIDIAN_VAULT_PATH` to also sync a separate test vault.
 
 The exact release staging directory contains only:
 
@@ -65,17 +67,17 @@ Do not upload `src/`, `server/`, `tests/`, `plugin/`, or `plugin/compiler.js` as
 
 ## GitHub Release
 
-Every release uses the exact version in `plugin/manifest.json` as an `x.y.z` tag. Do not prefix the tag with `v`.
+Every release uses the exact version in `plugin/src/manifest-source.json` as its `x.y.z` tag.
 
 The workflow in `.github/workflows/plugin-release.yml` installs from `package-lock.json`, validates the repository, creates a GitHub artifact attestation for the exact staged release assets, and creates a GitHub Release with the generated `manifest.json`, `main.js`, and optional `styles.css` assets when an exact SemVer tag is pushed.
 
 Before pushing a release:
 
-1. Bump `plugin/manifest.json` and `package.json` together.
+1. Bump `plugin/src/manifest-source.json` and `package.json` together, then refresh `package-lock.json`.
 2. Run `npm run update:plugin`.
 3. Run the required validation commands.
-4. Confirm root mirrors and release staging are byte-identical to `plugin/` sources.
-5. Push `main`.
+4. Run `npm ci` and `npm run build` in a clean copy without generated plugin files. Confirm its root `main.js` matches the staged Release asset byte for byte.
+5. Push `main` and confirm its clean-build workflow passes.
 6. Push the matching tag, for example `0.3.0`.
 7. Confirm the GitHub Release contains `manifest.json` and `main.js`, and that the workflow exposes the corresponding artifact attestation.
 
@@ -84,7 +86,8 @@ Never change the plugin ID after a public release. An ID change creates a differ
 ## Repository structure
 
 ```text
-plugin/                 canonical Obsidian sources and user-facing package README
+plugin/src/             runtime and manifest sources
+plugin/                 generated installation files and user-facing plugin README
 src/                    compiler and shared application source
 server/                 local service and Cloudflare Worker source
 tests/                  automated tests

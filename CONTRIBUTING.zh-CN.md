@@ -6,15 +6,15 @@
 
 ## 项目边界
 
-- `plugin/manifest.json` 是插件 manifest 的唯一源文件。
-- `plugin/main.js` 是自包含的 Obsidian 运行时入口。
+- `plugin/src/manifest-source.json` 是 manifest 源文件，`plugin/src/runtime.js` 是运行时源码。
+- `plugin/manifest.json` 和自包含的 `plugin/main.js` 是生成的安装文件。
 - `plugin/compiler.js` 是开发/参考编译器，运行时不会加载，也不会进入插件发布附件。
 - `src/`、`server/` 和 `tests/` 用于开发和发布基础设施，不是 Obsidian 安装文件。
 - 插件 ID 永久保持为 `one-click-publish`；开发 Vault 的运行时目录是 `.obsidian/plugins/one-click-publish/`。
 
 ## 环境要求
 
-使用 Node.js 26，或支持 TypeScript type stripping 的 Node.js 版本。运行检查前先安装仓库依赖。
+CI 使用与 Obsidian 构建验证一致的 Node.js 22.23.5。构建前用 `npm ci` 安装锁定的依赖。
 
 ## 本地开发
 
@@ -45,13 +45,15 @@ git diff --check
 
 ## 插件打包
 
-插件发布源文件只修改 `plugin/manifest.json` 和 `plugin/main.js`。修改任一文件后执行：
+修改插件源码后，运行维护者同步命令。
 
 ```bash
 npm run update:plugin
 ```
 
-该命令会构建内嵌 Worker、生成根目录 `manifest.json` 和 `main.js` 镜像、准备 `dist/obsidian-release/`、检查字节级一致性，并将运行时同步到仓库的 `Vault/`。需要同时同步到另一个测试 Vault 时，设置 `OBSIDIAN_VAULT_PATH`。
+`npm run build` 构建内嵌 Worker 和安装文件，同步根目录镜像，并生成 `dist/obsidian-release/` 中的发布资产。没有旧安装文件时也能执行构建。esbuild 的版本由 `package-lock.json` 锁定。
+
+`npm run update:plugin` 运行生产构建，验证生成文件并同步到仓库的 `Vault/`。需要同时同步到另一个测试 Vault 时，设置 `OBSIDIAN_VAULT_PATH`。
 
 Release 暂存目录只能包含：
 
@@ -65,17 +67,17 @@ plugin/styles.css 存在时才包含 styles.css
 
 ## GitHub Release
 
-每个版本都使用 `plugin/manifest.json` 中的完整版本号作为 `x.y.z` 标签，不能加 `v` 前缀。
+每个版本都使用 `plugin/src/manifest-source.json` 中的完整版本号作为 `x.y.z` 标签。
 
 `.github/workflows/plugin-release.yml` 会从 `package-lock.json` 安装依赖、校验仓库、为准确的 Release 暂存资产生成 GitHub artifact attestation，并在推送准确的 SemVer 标签后创建 GitHub Release；Release 只包含生成的 `manifest.json`、`main.js` 和可选的 `styles.css`。
 
 推送版本前：
 
-1. 同步升级 `plugin/manifest.json` 和 `package.json`。
+1. 同步升级 `plugin/src/manifest-source.json` 和 `package.json`，并刷新 `package-lock.json`。
 2. 执行 `npm run update:plugin`。
 3. 执行必需的验证命令。
-4. 确认根目录镜像和 Release 暂存文件与 `plugin/` 源文件字节一致。
-5. 推送 `main`。
+4. 在没有生成安装文件的干净副本中运行 `npm ci` 和 `npm run build`，并逐字节比较根目录 `main.js` 与待发布资产。
+5. 推送 `main`，确认其干净构建检查通过。
 6. 推送匹配的标签，例如 `0.3.0`。
 7. 确认 GitHub Release 包含 `manifest.json` 和 `main.js`，并确认 workflow 已生成对应的 artifact attestation。
 
@@ -84,7 +86,8 @@ plugin/styles.css 存在时才包含 styles.css
 ## 仓库结构
 
 ```text
-plugin/                 Obsidian 源文件和面向用户的插件 README
+plugin/src/             运行时和 manifest 源文件
+plugin/                 生成的安装文件和面向用户的插件 README
 src/                    编译器和共享应用源代码
 server/                 本地服务和 Cloudflare Worker 源代码
 tests/                  自动化测试

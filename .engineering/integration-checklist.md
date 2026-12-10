@@ -67,6 +67,7 @@
 - [x] 本地插件 artifact 包含自包含的 `manifest.json` 和 `main.js` runtime；`compiler.js` 仅保留为开发参考，不进入安装包。
 - [x] `npm run update:plugin` 已验证会重新构建、生成根目录镜像、准备 Release 暂存包、运行 parity check 并同步 Vault。
 - [x] GitHub Actions 已加入 main/tag 校验；tag 必须匹配 manifest 版本，Release 仅上传生成的插件资产，并使用 `package-lock.json` 与 GitHub artifact attestation 验证构建来源。
+- [x] 0.4.7 从 `plugin/src/` 生成安装文件。已在 Node.js 22.23.5 的干净副本中移除所有旧的插件 JS 和 manifest，用 `npm ci` 和 `npm run build` 重建。根目录文件与待发布的 `main.js` 和 `manifest.json` 逐字节一致。
 - [x] 0.4.6 的 Release 仅包含 `main.js` 和 `manifest.json`，与本地构建和 Home 安装逐字节一致。两个资产均已通过构建来源验证，Obsidian 社区插件详情显示 0.4.6。[发布记录](https://github.com/jinhefeng/One-Click-Publish/actions/runs/48579313192)
 - [x] 真实 Obsidian vault 中的加载、当前笔记首发/更新和 frontmatter 回写已验证。
 

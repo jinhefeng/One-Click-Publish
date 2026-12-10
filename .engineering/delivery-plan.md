@@ -71,15 +71,15 @@
 
 ### Contract C-009 — Obsidian plugin release artifacts
 
-- Status: frozen for 0.3.1
+- Status: frozen
 - Producer: CMP-017 / WP-005
 - Consumers: Obsidian Community directory, GitHub Release, local Obsidian Vault
 - Owner: T5
-- Inputs: hand-maintained `plugin/manifest.json` and self-contained `plugin/main.js`; optional `plugin/styles.css`
-- Outputs: root `manifest.json`/`main.js` mirrors, `dist/obsidian-release/` assets, and Vault `.obsidian/plugins/one-click-publish/` runtime files
-- Compatibility: `plugin/manifest.json` is the sole version authority; all generated manifest and runtime copies must be byte-identical to their source; Release tag must equal the `x.y.z` manifest version; `plugin/compiler.js`, source directories, and test files are never Release assets
-- Verification: `scripts/package-plugin.mjs`, `npm run check:plugin`, `npm run update:plugin`, and `.github/workflows/plugin-release.yml`
-- Change rule: changing the source/target mapping, allowed Release files, or version authority requires updating the packaging script, parity check, README pairs, AGENTS.md, and release workflow together
+- Inputs: `plugin/src/runtime.js`, `plugin/src/manifest-source.json`, Worker source, migrations, and the locked build dependencies. The build also accepts an optional plugin stylesheet.
+- Outputs: generated `plugin/manifest.json` and `plugin/main.js`, root mirrors, and `dist/obsidian-release/` assets. Local synchronization copies the verified artifacts to `.obsidian/plugins/one-click-publish/`.
+- Compatibility: the source manifest defines the `x.y.z` Release tag. The generated installation copies must match byte for byte. Release assets consist of `main.js`, `manifest.json`, and an optional `styles.css`.
+- Verification: `npm run build` on a checkout without generated files, `npm run check:plugin`, `npm run update:plugin`, and `.github/workflows/plugin-release.yml`.
+- Change rule: update the packaging script, parity check, contributing guides, AGENTS.md, and workflow together when changing source paths, release files, or the version authority.
 
 ### Contract C-010 — Personal custom domain binding
 

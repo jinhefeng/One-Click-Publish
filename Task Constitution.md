@@ -122,15 +122,15 @@
 - Evidence: 用户日志确认上传会话及三次分片均 200，但 commit 因原生 CSS 使用 utf8 被 Worker 正确拒绝；0.2.11 修复 D1 数组 BLOB，0.2.13 改为 base64 资产；现有个人 Worker 首发成功；0.3.5 新增自定义域名与主 Cloudflare 连接隔离、账户外域名拦截和解绑失败保护回归，0.3.4 新增自定义域名 OAuth scope 配置提示，0.3.3 新增自定义域名 OAuth 拒绝诊断回归，真实 Cloudflare 域名/证书 smoke 待 staging 凭据；详见 `.engineering/manual-test-findings.md`
 
 #### T5.2 — Obsidian 发布产物自动同步
-- Status: 已完成；0.3.1 已移除 manifest 描述中的 Obsidian 禁用词，产物已重建、同步并通过 parity check
-- Objective: 让 `plugin/` 成为唯一插件源目录，并自动同步根目录、Release 暂存目录和 Vault 安装目录
-- Acceptance: `plugin/manifest.json` 与 `plugin/main.js` 经过构建后生成根目录 `manifest.json`/`main.js`、`dist/obsidian-release/` 中的精确发布文件以及 Vault runtime；parity check 能拒绝过期或多余文件；`compiler.js`、`src/`、`server/` 不进入 Release
-- Evidence: `scripts/package-plugin.mjs`, `npm run update:plugin`, `npm run check:plugin`, `LICENSE`, `manifest.json`, `main.js`
+- Status: 0.4.7 将源码和安装文件分离，生产构建从源码重建安装文件。
+- Objective: 从 `plugin/src/` 同步插件安装文件、根目录镜像、Release 暂存目录和 Vault 安装目录。
+- Acceptance: 删除生成的安装文件后，`npm run build` 仍能生成 `plugin/` 和根目录的 `main.js`、`manifest.json`，与 `dist/obsidian-release/` 中的资产字节一致。验证通过后再同步 Vault。
+- Evidence: `scripts/build-plugin.mjs`、`scripts/package-plugin.mjs`、`npm run build`、`npm run check:plugin` 和 GitHub Actions 干净构建检查。0.3.1 的 manifest 描述修复已完成。
 
 #### T5.3 — GitHub Release 与社区目录交付
 - Status: 0.4.6 已发布。Obsidian 社区插件详情和本地安装均已核对为 0.4.6。
 - Objective: 让每个版本以准确的 manifest 版本生成 GitHub Release，并满足 Obsidian Community 根目录校验
-- Acceptance: 根目录有 manifest、README、LICENSE；Release tag 与 `plugin/manifest.json` 版本一致；Release 仅包含 `main.js`、`manifest.json` 和可选 `styles.css`；main push/tag workflow 在镜像漂移时失败
+- Acceptance: 根目录有 manifest、README 和 LICENSE。Release 标签与 `plugin/src/manifest-source.json` 的版本一致。资产包括 `main.js`、`manifest.json` 和可选的 `styles.css`。main 与 tag 工作流均从干净环境重建并检查镜像一致性。
 - Evidence: `.github/workflows/plugin-release.yml`, `package-lock.json`, `README.md`, `README.zh-CN.md`, `CONTRIBUTING.md`, `CONTRIBUTING.zh-CN.md`, `LICENSE`; workflow 已接入 locked install 与 release asset provenance attestation；官方规则以 `https://docs.obsidian.md/plugins/releasing/submit-plugin` 为准
 - 0.4.6 的正式发布资产已验证文件一致性与构建来源。已在 Issue #2 回复发布与使用方式。[GitHub Release 0.4.6](https://github.com/jinhefeng/One-Click-Publish/releases/tag/0.4.6) · [自动发布记录](https://github.com/jinhefeng/One-Click-Publish/actions/runs/48579313192) · [Issue #2 回复](https://github.com/jinhefeng/One-Click-Publish/issues/2#issuecomment-7591073045)
 

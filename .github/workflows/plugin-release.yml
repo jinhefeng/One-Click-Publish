@@ -21,19 +21,22 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 26
+          node-version: '22.23.5'
 
       - name: Install locked dependencies
         run: npm ci
 
-      - name: Build plugin artifact
-        run: npm run build:plugin
+      - name: Build without existing plugin artifacts
+        run: |
+          rm -f main.js manifest.json plugin/main.js plugin/manifest.json
+          rm -f Vault/.obsidian/plugins/one-click-publish/main.js Vault/.obsidian/plugins/one-click-publish/manifest.json
+          npm run build
 
       - name: Generate and validate distribution mirrors
         run: |
-          npm run package:plugin
           npm run check:plugin
-          git diff --exit-code -- manifest.json main.js plugin/manifest.json plugin/main.js package.json
+          npm run sync:plugin
+          git diff --exit-code
 
       - name: Check runtime syntax
         run: node --check plugin/main.js
@@ -58,16 +61,17 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 26
+          node-version: '22.23.5'
 
       - name: Install locked dependencies
         run: npm ci
 
       - name: Build and stage release assets
         run: |
-          npm run build:plugin
-          npm run package:plugin
+          rm -f main.js manifest.json plugin/main.js plugin/manifest.json
+          npm run build
           npm run check:plugin
+          git diff --exit-code
           VERSION=$(node -e "console.log(JSON.parse(require('fs').readFileSync('plugin/manifest.json', 'utf8')).version)")
           test "$VERSION" = "$GITHUB_REF_NAME"
 

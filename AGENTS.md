@@ -8,7 +8,7 @@ This file records the durable project requirements that apply to future developm
 - Author: `Jin Hefeng`.
 - Obsidian plugin ID: `one-click-publish`.
 - Keep the plugin ID and the Vault folder name `.obsidian/plugins/one-click-publish/` stable for compatibility with current installations. Existing Cloudflare resources and the legacy `share-publisher` installation are not deleted automatically.
-- Current plugin baseline: `0.3.1`. The source of truth for the plugin version is `plugin/manifest.json`; bump it for every user-visible plugin change, including settings UI, diagnostics, behavior, and packaging changes.
+- The source of truth for the plugin version is `plugin/src/manifest-source.json`. Bump it for every user-visible plugin change, including settings UI, diagnostics, behavior, and packaging changes.
 - Versioning feedback is mandatory: announce the new plugin version in the working-session commentary when starting a plugin update and repeat it in the final response. Never report a plugin update as complete without stating the version.
 - GitHub repository: [jinhefeng/One-Click-Publish](https://github.com/jinhefeng/One-Click-Publish).
 - Git remote: `origin` must point to `https://github.com/jinhefeng/One-Click-Publish.git`.
@@ -33,13 +33,13 @@ This file records the durable project requirements that apply to future developm
 - Each README must have a small language switch at the top linking to the other file. Do not write the full Chinese and English documents inline in the same README body.
 - Apply the same structure to `plugin/README.md` and `plugin/README.zh-CN.md`.
 - Root and `plugin/` README files are user-facing plugin documentation. Keep project development, testing, packaging, and release procedures in `CONTRIBUTING.md` and `CONTRIBUTING.zh-CN.md` instead of making the README read like an engineering project overview.
-- Keep the repository and author links consistent across `plugin/manifest.json`, `package.json`, both README pairs, and the settings page.
+- Keep the repository and author links consistent across `plugin/src/manifest-source.json`, `package.json`, both README pairs, and the settings page.
 - When user-facing copy changes, update the relevant English and Chinese source separately and preserve the language-switch links.
 
 ## Implementation constraints
 
 - `plugin/main.js` is the self-contained runtime entry point loaded by Obsidian. Do not make it depend on `plugin/compiler.js` at runtime.
-- Keep the CommonJS compatibility exports at the end of `plugin/main.js`.
+- Keep the CommonJS compatibility exports at the end of `plugin/src/runtime.js`.
 - Store the settings language as `language: "en"` or `language: "zh"`; normalize unknown or missing values to English.
 - Use the language-specific copy map for settings labels, descriptions, and notices. Keep the context-menu command exactly `One-Click Publish` as required above.
 - Preserve the existing publishing behavior: the active note is the share root, linked-note depth controls traversal, referenced local assets are uploaded, and successful publishing stores `share_site_id`, `share_link`, and `share_updated` frontmatter.
@@ -49,20 +49,21 @@ This file records the durable project requirements that apply to future developm
 
 ## Version and release synchronization
 
-- Treat `plugin/manifest.json` and `plugin/main.js` as the only hand-maintained plugin release sources. Do not edit generated copies in the repository root, the release staging directory, or the Obsidian Vault directly.
-- Every plugin version update must synchronize all of these artifacts from the `plugin/` sources:
+- Edit the runtime template at `plugin/src/runtime.js` and the manifest source at `plugin/src/manifest-source.json`. Use the build and sync commands to update generated files.
+- Every plugin version update must synchronize these artifacts from the plugin sources.
+  - `plugin/manifest.json` and `plugin/main.js` as the generated installation files;
   - root `manifest.json` for the Obsidian Community directory;
   - root `main.js` as the repository and manual-install mirror;
   - `dist/obsidian-release/manifest.json` and `dist/obsidian-release/main.js` as the exact GitHub Release staging files;
   - `Vault/.obsidian/plugins/one-click-publish/manifest.json` and `Vault/.obsidian/plugins/one-click-publish/main.js` for local smoke testing.
-- The synchronization workflow must build the plugin first, then generate the root mirrors and Release staging files, validate that their contents and versions match the `plugin/` sources, and only then sync the Vault. It must never copy `src/`, `server/`, `tests/`, `plugin/`, or `plugin/compiler.js` into the Release staging directory.
+- After `npm ci`, `npm run build` must regenerate `main.js` and `manifest.json` from source when previous installation files are absent. GitHub Actions must run this clean build and verify the tracked mirrors and Release staging.
 - `plugin/compiler.js` is a development/reference file only. It is not a runtime dependency and must not be included in the root runtime mirror, the Obsidian installation directory, or GitHub Release assets.
-- Extend or preserve `npm run update:plugin` as the single local synchronization entry point. After changing `plugin/main.js` or `plugin/manifest.json`, run it before validation; if it does not regenerate every artifact listed above, the plugin update is incomplete.
-- Add or maintain a parity check in `npm run check:plugin` that fails when a generated root or Release artifact is missing, stale, has a different version, or differs from its `plugin/` source. A clean rebuild must produce no uncommitted generated-file diff.
-- Keep `package.json`'s version synchronized with `plugin/manifest.json`, unless a documented project decision explicitly states otherwise. The plugin manifest remains the release authority.
+- Use `npm run update:plugin` to build, check generated artifacts, and then sync the Vault. Run it after changes to the plugin sources and before validation.
+- Maintain `npm run check:plugin` parity checks for generated plugin files, root mirrors, and Release staging. A clean rebuild followed by Vault synchronization must leave the tracked artifacts identical.
+- Keep `package.json`'s version synchronized with `plugin/src/manifest-source.json`, unless a documented project decision explicitly states otherwise.
 - For user-facing copy changes, update `README.md`, `README.zh-CN.md`, `plugin/README.md`, and `plugin/README.zh-CN.md` separately; preserve each language switch and do not overwrite the more focused plugin README with the repository README.
 - For changes to stable URLs, publish contracts, storage, authentication, settings behavior, or release boundaries, update the relevant source, tests, README files, `.engineering/` documents, and `Task Constitution.md` in the same change.
-- GitHub Releases must use the exact `x.y.z` version from `plugin/manifest.json` as the tag, and must upload only the generated `main.js` and `manifest.json` assets (plus `styles.css` if one exists). Do not upload a source archive as a plugin asset.
+- GitHub Releases must use the exact `x.y.z` version from `plugin/src/manifest-source.json` as the tag. Upload the generated `main.js` and `manifest.json` assets, plus `styles.css` if present.
 - Before announcing a release as complete, verify the generated artifact parity, run the required validation commands, inspect `git status`, commit and push the root manifest/runtime mirrors, and perform the required Obsidian smoke test.
 
 ## Git workflow
@@ -86,13 +87,13 @@ git diff --check
 
 `npm test` starts local HTTP listeners for two cases. If the sandbox rejects `127.0.0.1` port binding, rerun the same test with the required local-network permission; a sandbox `EPERM` is not a product failure.
 
-After changing `plugin/main.js` or `plugin/manifest.json`, run:
+After changing the plugin sources, run the synchronization command before validation.
 
 ```bash
 npm run update:plugin
 ```
 
-Every user-visible plugin update must bump `plugin/manifest.json` before running this command. The command is a developer packaging/synchronization step; plugin users must never be instructed to run it.
+Every user-visible plugin update must bump `plugin/src/manifest-source.json` before running this command. This is a maintainer command.
 
 Then reload `One-Click Publish` in Obsidian and perform a real plugin smoke test when the task requires runtime verification.
 

@@ -1,13 +1,15 @@
 import { readFile, readdir } from "node:fs/promises";
-import { createHash } from "node:crypto";
+import { renderPluginRuntime } from "./render-plugin.mjs";
 
-const sourceDirectory = new URL("../plugin/", import.meta.url);
-const manifestUrl = new URL("manifest.json", sourceDirectory);
-const mainUrl = new URL("main.js", sourceDirectory);
+const pluginDirectory = new URL("../plugin/", import.meta.url);
+const manifestUrl = new URL("manifest.json", pluginDirectory);
+const mainUrl = new URL("main.js", pluginDirectory);
 const manifestText = await readFile(manifestUrl, "utf8");
 const manifest = JSON.parse(manifestText);
+const sourceManifest = JSON.parse(await readFile(new URL("src/manifest-source.json", pluginDirectory), "utf8"));
+const runtimeSource = await readFile(new URL("src/runtime.js", pluginDirectory), "utf8");
 const main = await readFile(mainUrl, "utf8");
-const compiler = await readFile(new URL("compiler.js", sourceDirectory), "utf8");
+const compiler = await readFile(new URL("compiler.js", pluginDirectory), "utf8");
 const rootDirectory = new URL("../", import.meta.url);
 const rootManifestText = await readFile(new URL("manifest.json", rootDirectory), "utf8");
 const rootMain = await readFile(new URL("main.js", rootDirectory), "utf8");
@@ -16,11 +18,14 @@ const releaseFiles = (await readdir(releaseDirectory)).sort();
 const releaseManifestText = await readFile(new URL("manifest.json", releaseDirectory), "utf8");
 const releaseMain = await readFile(new URL("main.js", releaseDirectory), "utf8");
 const packageJson = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
-const sourceFiles = await readdir(sourceDirectory);
+const pluginFiles = await readdir(pluginDirectory);
 const rootFiles = await readdir(rootDirectory);
-const hasStyles = sourceFiles.includes("styles.css");
+const hasStyles = pluginFiles.includes("styles.css");
 const expectedReleaseFiles = ["main.js", "manifest.json", ...(hasStyles ? ["styles.css"] : [])].sort();
 
+if (manifestText !== `${JSON.stringify(sourceManifest, null, 2)}\n`) {
+  throw new Error("Generated plugin manifest is stale. Run npm run build");
+}
 if (rootManifestText !== manifestText || releaseManifestText !== manifestText) {
   throw new Error("Generated manifest mirrors are stale; run npm run package:plugin");
 }
@@ -34,7 +39,7 @@ if (rootFiles.includes("styles.css") !== hasStyles) {
   throw new Error("Root styles.css mirror does not match plugin/styles.css");
 }
 if (hasStyles) {
-  const sourceStyles = await readFile(new URL("styles.css", sourceDirectory), "utf8");
+  const sourceStyles = await readFile(new URL("styles.css", pluginDirectory), "utf8");
   const rootStyles = await readFile(new URL("styles.css", rootDirectory), "utf8");
   const releaseStyles = await readFile(new URL("styles.css", releaseDirectory), "utf8");
   if (sourceStyles !== rootStyles || sourceStyles !== releaseStyles) {
@@ -72,17 +77,21 @@ const migrationMatch = main.match(/const EMBEDDED_TARGET_MIGRATION_SQL = ("(?:\\
 if (!artifactHashMatch || !workerMatch || !migrationMatch) {
   throw new Error("Plugin main.js is missing the target Worker artifact consistency marker");
 }
-const artifactHash = createHash("sha256")
-  .update(JSON.parse(workerMatch[1]))
-  .update("\0")
-  .update(JSON.parse(migrationMatch[1]))
-  .digest("hex")
-  .slice(0, 16);
+const rendered = renderPluginRuntime(runtimeSource, {
+  worker: JSON.parse(workerMatch[1]),
+  migration: JSON.parse(migrationMatch[1]),
+  version: manifest.version,
+  oauthClientId: process.env.PUBLISH_NOTE_CF_OAUTH_CLIENT_ID,
+});
+const { artifactHash } = rendered;
 if (artifactHash !== artifactHashMatch[1]) {
   throw new Error(`Embedded target Worker artifact hash mismatch: expected ${artifactHash}, found ${artifactHashMatch[1]}`);
 }
 if (main.match(/const EMBEDDED_TARGET_PLUGIN_VERSION = "([^"]+)";/)?.[1] !== manifest.version) {
   throw new Error("Embedded Worker build version does not match the plugin manifest; run npm run build:plugin");
+}
+if (main !== rendered.main) {
+  throw new Error("Generated plugin runtime differs from plugin/src/runtime.js. Run npm run build");
 }
 const migrationDir = new URL("../server/storage/migrations/", import.meta.url);
 const migrationNames = (await readdir(migrationDir)).filter((name) => name.endsWith(".sql")).sort();
