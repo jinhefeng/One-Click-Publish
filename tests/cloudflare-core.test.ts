@@ -6,6 +6,7 @@ import { compileNote } from "../src/compiler/site-compiler.ts";
 import { createUploadChunks } from "../src/shared/upload-queue.ts";
 import { ServiceError } from "../server/core/errors.ts";
 import { hashPassword, hmacSha256, verifyPassword } from "../server/core/crypto.ts";
+import { SITE_MANAGEMENT_SCOPE } from "../server/core/models.ts";
 import { PublishService } from "../server/core/service.ts";
 import { MemoryStorage } from "../server/storage/memory/index.ts";
 import { CloudflareD1R2Storage, type D1DatabaseLike, type D1Statement } from "../server/storage/cloudflare-d1-r2/index.ts";
@@ -21,8 +22,13 @@ class SqliteD1Statement implements D1Statement {
     return Object.fromEntries(Object.entries(value).map(([key, field]) => [key, field instanceof Uint8Array ? Array.from(field) : field]));
   }
   async first<T = Record<string, unknown>>() { const value = this.statement.get(...this.values); return value ? this.row(value) as T : null; }
-  async all<T = Record<string, unknown>>() { return { success: true, results: this.statement.all(...this.values).map((row) => this.row(row)) as T[] }; }
-  async run() {
+  async all<T = Record<string, unknown>>() { return this.rows<T>(); }
+  async run() { return this.execute(); }
+  private rows<T = Record<string, unknown>>() {
+    return { success: true, results: this.statement.all(...this.values).map((row) => this.row(row)) as T[] };
+  }
+  execute() {
+    if (this.statement.columns().length) return this.rows();
     const result = this.statement.run(...this.values);
     return { success: true, meta: { changes: Number(result.changes) } };
   }
@@ -32,7 +38,17 @@ class SqliteD1Database implements D1DatabaseLike {
   readonly database: DatabaseSync;
   constructor(database = new DatabaseSync(":memory:")) { this.database = database; }
   prepare(sql: string) { return new SqliteD1Statement(this.database.prepare(sql)); }
-  async batch(statements: D1Statement[]) { return Promise.all(statements.map((statement) => statement.run())); }
+  async batch(statements: SqliteD1Statement[]) {
+    this.database.exec("BEGIN");
+    try {
+      const results = statements.map((statement) => statement.execute());
+      this.database.exec("COMMIT");
+      return results;
+    } catch (error) {
+      this.database.exec("ROLLBACK");
+      throw error;
+    }
+  }
   async exec(sql: string) { this.database.exec(sql); }
   close() { this.database.close(); }
 }
@@ -85,6 +101,7 @@ test("automated Worker provisioning initialization requires a short-lived signed
   assert.match(initialized.publishToken, /^pn_/);
   const auth = await service.authenticatePublishToken(initialized.publishToken);
   assert.equal(auth.account.email, "owner-job-123@selfhosted.publish-note.invalid");
+  assert.equal(auth.token?.scope, SITE_MANAGEMENT_SCOPE);
   await assert.rejects(() => service.initializeProvisioning({ provisionSecret: "bootstrap-secret", ownerKey: "job-123", expiresAt, signature }), (error) => error instanceof ServiceError && error.status === 403);
   await assert.rejects(() => service.initializeProvisioning({ provisionSecret: "bootstrap-secret", ownerKey: "job-456", expiresAt, signature }), (error) => error instanceof ServiceError && error.status === 403);
 });
@@ -99,7 +116,8 @@ test("Worker reconnection reuses the historical personal account after bootstrap
   const reconnectSignature = await hmacSha256("bootstrap-secret", `job-reconnect\n${reconnectExpiresAt}`);
   const reconnected = await service.reconnectProvisioning({ provisionSecret: "bootstrap-secret", ownerKey: "job-reconnect", expiresAt: reconnectExpiresAt, signature: reconnectSignature });
   assert.equal(reconnected.accountId, (await service.authenticatePublishToken(initialized.publishToken)).account.id);
-  assert.match(reconnected.publishToken, /^pn_/);
+  assert.notEqual(reconnected.publishToken, initialized.publishToken);
+  assert.equal((await service.authenticatePublishToken(reconnected.publishToken, SITE_MANAGEMENT_SCOPE)).account.id, reconnected.accountId);
 });
 
 test("Worker provisioning initialization returns JSON errors instead of an HTML error page", async () => {
@@ -329,6 +347,89 @@ test("Worker auth routes issue a session cookie and keep console account data sc
   const me = await routeRequest({ service, request: new Request("https://publish.example.com/v1/me", { headers: { cookie: cookie || "" } }), env: {} });
   assert.equal(me.status, 200);
   assert.equal((await me.json()).account.email, "route@example.com");
+});
+
+test("D1 published notes require explicit management permission and unpublish only the confirmed account revision", async () => {
+  const database = createD1OnlyStorage();
+  try {
+    const storage = new CloudflareD1R2Storage(database);
+    const { service, registered, login } = await connectedService({ storage });
+    const other = await service.register({ email: "other@example.com", password: "correct horse battery" });
+    const legacy = await service.createToken(registered.account.id);
+    const otherToken = await service.createToken(other.account.id, "Other", undefined, SITE_MANAGEMENT_SCOPE);
+    const expiredToken = await service.createToken(registered.account.id, "Expired", "2020-01-01T00:00:00.000Z", SITE_MANAGEMENT_SCOPE);
+    const route = (path: string, init?: RequestInit) => routeRequest({ service, env: {}, request: new Request(`https://publish.example.com${path}`, init) });
+    const cookie = `pn_session=${login.session.id}`;
+    const granted = await route("/v1/tokens", { method: "POST", headers: { cookie }, body: JSON.stringify({ name: "Obsidian", manageSites: true }) });
+    assert.equal(granted.status, 200);
+    const manager = await granted.json();
+    assert.equal(manager.view.scope, SITE_MANAGEMENT_SCOPE);
+    const list = (token: string) => route("/v1/published-notes", { headers: { authorization: `Bearer ${token}` } });
+    const remove = (token: string, siteId: string, revision?: number) => route(`/v1/published-notes/${siteId}`, {
+      method: "DELETE", headers: { authorization: `Bearer ${token}`, ...(revision === undefined ? {} : { "if-match": `"${revision}"` }) },
+    });
+    const stage = async (token: string, title: string, idempotencyKey: string, siteId?: string) => {
+      const auth = await service.authenticatePublishToken(token);
+      const bundle = compileNote({ sourcePath: `${title}.md`, markdown: `# ${title}`, assets: [
+        { sourcePath: "demo.bin", path: "assets/demo.bin", contentType: "application/octet-stream", body: "AQID", encoding: "base64" },
+      ] });
+      const chunks = createUploadChunks(bundle);
+      const upload = await service.startUpload(auth, { siteId, idempotencyKey, formatVersion: 1, chunkProtocolVersion: 2,
+        sourcePath: bundle.sourcePath, title, chunkCount: chunks.length, objectCount: chunks.length, totalBytes: chunks.reduce((total, chunk) => total + chunk.byteLength, 0) });
+      for (const chunk of chunks) await service.uploadChunk(auth, { uploadId: upload.uploadId, ...chunk });
+      return { ...upload, commit: () => service.commitUpload(auth, upload.uploadId) };
+    };
+
+    const first = await (await stage(legacy.token, "First", "first")).commit();
+    const second = await (await stage(manager.token, "Second", "second")).commit();
+    const foreign = await (await stage(otherToken.token, "Foreign", "foreign")).commit();
+    assert.equal((await route("/v1/published-notes", { headers: { cookie } })).status, 401);
+    assert.equal((await list(legacy.token)).status, 403);
+    assert.equal((await list(expiredToken.token)).status, 401);
+    assert.equal((await route("/v1/sites", { headers: { cookie } })).status, 200);
+    assert.equal((await route("/v1/sites", { headers: { authorization: `Bearer ${manager.token}` } })).status, 401);
+    const listed = await list(manager.token);
+    assert.equal(listed.headers.get("cache-control"), "no-store");
+    const { sites } = await listed.json();
+    assert.deepEqual(sites.map((site: { title: string }) => site.title).sort(), ["First", "Second"]);
+    const selected = sites.find((site: { siteId: string }) => site.siteId === first.siteId);
+    assert.deepEqual(Object.keys(selected).sort(), ["revision", "siteId", "sourcePath", "title", "updatedAt"]);
+    assert.equal(selected.sourcePath, "First.md");
+    assert.equal((await remove(legacy.token, first.siteId, selected.revision)).status, 403);
+    assert.equal((await remove(manager.token, foreign.siteId, 1)).status, 404);
+    assert.equal((await remove(manager.token, first.siteId)).status, 400);
+
+    const updated = await (await stage(legacy.token, "First", "first-update", first.siteId)).commit();
+    assert.equal(updated.siteId, first.siteId);
+    assert.equal((await remove(manager.token, first.siteId, selected.revision)).status, 412);
+    assert.equal((await route(`/s/${first.siteId}/assets/demo.bin`)).status, 200);
+    const inFlight = await stage(legacy.token, "First", "first-in-flight", first.siteId);
+    const listObjects = storage.listUploadObjects.bind(storage);
+    let reads = 0;
+    storage.listUploadObjects = async (uploadId) => {
+      const objects = await listObjects(uploadId);
+      if (uploadId === inFlight.uploadId && ++reads === 2) {
+        const removed = await remove(manager.token, first.siteId, updated.revision);
+        assert.equal(removed.status, 200);
+        assert.deepEqual(await removed.json(), { ok: true });
+      }
+      return objects;
+    };
+    await assert.rejects(inFlight.commit, (error) => error instanceof ServiceError && error.status === 404);
+    assert.equal((await remove(manager.token, first.siteId, updated.revision)).status, 404);
+    assert.equal((await route(`/s/${first.siteId}/`)).status, 404);
+    assert.equal((await route(`/s/${first.siteId}/assets/demo.bin`)).status, 404);
+    assert.deepEqual((await (await list(manager.token)).json()).sites.map((site: { siteId: string }) => site.siteId), [second.siteId]);
+    assert.equal((await route(`/s/${second.siteId}/`)).status, 200);
+    assert.equal((await route(`/s/${foreign.siteId}/`)).status, 200);
+    for (const table of ["sites", "revisions", "objects", "object_chunks", "uploads"]) {
+      assert.equal(database.database.prepare(`SELECT COUNT(*) AS count FROM ${table} WHERE site_id = ?`).get(first.siteId)?.count, 0);
+    }
+    assert.equal(database.database.prepare("SELECT COUNT(*) AS count FROM upload_chunks WHERE upload_id = ?").get(inFlight.uploadId)?.count, 0);
+    await service.revokeToken(login, manager.view.id);
+    assert.equal((await list(manager.token)).status, 401);
+    assert.equal((await remove(manager.token, second.siteId, 1)).status, 401);
+  } finally { database.close(); }
 });
 
 test("D1 migration contains the tenant, revision, upload, auth, and bootstrap entities", () => {

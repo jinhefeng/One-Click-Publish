@@ -45,7 +45,7 @@
 - Consumers: CMP-003 / WP-CF-3, CMP-011 / WP-CF-5, CMP-012 / WP-CF-6
 - Inputs: `/v1/auth/register|login|logout|device/start|device/poll|device/approve`, `/v1/account/recover`；Session cookie 和 `pn_` Publish Token。
 - Outputs: 一次性恢复码、10 分钟单次设备码、一次性 Publish Token、Token metadata 和安全错误码。
-- Compatibility: Token 仅 scope `publish:write`；数据库只保存哈希；恢复会撤销已有 sessions/tokens；错误不泄露邮箱、Token 或站点归属。
+- Compatibility: 设备授权和默认 API 签发的 Token 保持 `publish:write`。个人 Worker 初始化或重连签发 `publish:write sites:manage`，详见 C-011。数据库只保存哈希，账户恢复会撤销已有 sessions/tokens。
 - Verification: `tests/cloudflare-core.test.ts`；真实官方和自部署环境待凭据接入。
 
 ### Contract C-007 — Cloudflare deployment and storage
@@ -92,6 +92,15 @@
 - Compatibility: the hostname must belong to an active Zone in the authorized account; root domains and subdomains are accepted; v1 allows one primary custom domain per Worker; root-domain binding requires explicit confirmation; management access tokens remain memory-only and are revoked after the operation; workers.dev remains the fallback when no custom domain is active
 - Verification: `tests/plugin-cloudflare.test.ts` covers bind/unbind, PKCE scope, zone lookup and token revoke; `tests/cloudflare-core.test.ts` covers request-origin URL generation; real Cloudflare domain/certificate smoke remains pending
 - Change rule: changing domain ownership, OAuth scopes, active URL semantics, or one-domain policy requires updating plugin, Worker route, tests, README pairs, ADR-007 and this contract
+
+### Contract C-011 — Published notes management
+
+- Owner: T3（Worker、存储）与 T4（Obsidian 设置和命令）
+- `GET /v1/published-notes` 返回 Token 所属账户当前发布的 `{siteId,title,sourcePath,revision,updatedAt}`。插件使用当前连接地址生成既有 `/s/{siteId}/` 链接。
+- `DELETE /v1/published-notes/{siteId}` 要求 `If-Match: "<revision>"`，确认删除后返回 `{ok:true}`。已变更的 revision 返回 `412`。账号外和不存在的站点都返回 `404`。D1 原子移除站点、其发布内容和上传会话，已取消的分片上传不能恢复站点。
+- 两个路由要求 `sites:manage`。桌面直连个人 Worker 的初始化和原地更新会签发包含该权限的新 Publish Token。旧 Token 仍可发布。高级手动部署可用账户 session 在 `POST /v1/tokens` 显式提交 `manageSites: true`。现有 session 控制台路由保留原授权方式。
+- 左侧工具栏图标、设置页按钮和命令面板打开同一个 Obsidian 弹窗。发布入口位于命令面板和笔记右键菜单。弹窗先确认标题、路径和链接。只有收到成功响应后才清除匹配本地笔记的三个 `share_*` 属性和对应的最近链接。未确认的操作保留本地属性，重新打开列表时以 Worker 状态为准。
+- Verification: `tests/cloudflare-core.test.ts` 和 `tests/plugin-cloudflare.test.ts` 覆盖权限、账户隔离、旧版本确认、上传并发和本地写入顺序。
 
 ### Contract C-003 — Site Metadata and revision rules
 

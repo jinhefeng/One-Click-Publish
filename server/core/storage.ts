@@ -40,7 +40,7 @@ export interface PublishStorage {
   getSite(accountId: string, siteId: string): Promise<SiteRecord | undefined>;
   listSites(accountId: string): Promise<SiteRecord[]>;
   getUsage(accountId: string): Promise<StorageUsage>;
-  deleteSite(accountId: string, siteId: string): Promise<boolean>;
+  deleteSite(accountId: string, siteId: string, expectedRevision?: number): Promise<"deleted" | "missing" | "changed">;
 
   findUpload(accountId: string, idempotencyKey: string): Promise<UploadRecord | undefined>;
   createUpload(upload: UploadRecord): Promise<void>;

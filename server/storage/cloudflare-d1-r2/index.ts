@@ -47,24 +47,35 @@ export class CloudflareD1R2Storage implements PublishStorage {
   async getSite(accountId: string, siteId: string) { return this.site(await this.db.prepare("SELECT * FROM sites WHERE account_id = ?1 AND site_id = ?2").bind(accountId, siteId).first()); }
   async listSites(accountId: string) { const result = await this.db.prepare("SELECT * FROM sites WHERE account_id = ?1 ORDER BY updated_at DESC").bind(accountId).all<Record<string, unknown>>(); return (result.results || []).map((row) => this.site(row)!); }
   async getUsage(accountId: string): Promise<StorageUsage> { const row = await this.db.prepare("SELECT COALESCE(SUM(byte_size),0) AS bytes, COUNT(*) AS site_count FROM sites WHERE account_id = ?1").bind(accountId).first<Record<string, unknown>>(); return { bytes: Number(row?.bytes || 0), siteCount: Number(row?.site_count || 0) }; }
-  async deleteSite(accountId: string, siteId: string) {
-    const site = await this.getSite(accountId, siteId);
-    if (!site) return false;
-    const keys = await this.db.prepare("SELECT r2_key FROM object_chunks WHERE site_id = ?1").bind(siteId).all<{ r2_key: string }>();
-    const uploadKeys = await this.db.prepare("SELECT uc.r2_key FROM upload_chunks uc JOIN uploads u ON u.upload_id = uc.upload_id WHERE u.account_id = ?1 AND u.site_id = ?2").bind(accountId, siteId).all<{ r2_key: string }>();
-    await this.db.batch([
-      this.db.prepare("DELETE FROM object_chunks WHERE site_id = ?1").bind(siteId),
-      this.db.prepare("DELETE FROM objects WHERE site_id = ?1").bind(siteId),
-      this.db.prepare("DELETE FROM revisions WHERE site_id = ?1").bind(siteId),
-      this.db.prepare("DELETE FROM uploads WHERE account_id = ?1 AND site_id = ?2").bind(accountId, siteId),
-      this.db.prepare("DELETE FROM sites WHERE account_id = ?1 AND site_id = ?2").bind(accountId, siteId),
+  async deleteSite(accountId: string, siteId: string, expectedRevision?: number) {
+    const siteMatch = "account_id = ?1 AND site_id = ?2 AND (?3 IS NULL OR current_revision = ?3)";
+    const matchingSite = `SELECT site_id FROM sites WHERE ${siteMatch}`;
+    const args = [accountId, siteId, expectedRevision ?? null];
+    const keyQueries = this.bucket ? [
+      this.db.prepare(`SELECT r2_key FROM object_chunks WHERE site_id IN (${matchingSite})`).bind(...args),
+      this.db.prepare(`SELECT uc.r2_key FROM upload_chunks uc JOIN uploads u ON u.upload_id = uc.upload_id WHERE u.account_id = ?1 AND u.site_id IN (${matchingSite})`).bind(...args),
+    ] : [];
+    // Foreign keys cascade through the revision, object, and chunk tables.
+    const results = await this.db.batch([
+      ...keyQueries,
+      this.db.prepare(`DELETE FROM uploads WHERE account_id = ?1 AND site_id IN (${matchingSite})`).bind(...args),
+      this.db.prepare(`DELETE FROM sites WHERE ${siteMatch}`).bind(...args),
     ]);
-    await this.deleteKeys([...(keys.results || []), ...(uploadKeys.results || [])].map((row) => row.r2_key));
-    return true;
+    if (!Number(results.at(-1)?.meta?.changes)) {
+      return expectedRevision !== undefined && await this.getSite(accountId, siteId) ? "changed" : "missing";
+    }
+    await this.deleteKeys(results.slice(0, keyQueries.length).flatMap((result) => (result.results || []).map((row) => String(row.r2_key))));
+    return "deleted";
   }
 
   async findUpload(accountId: string, idempotencyKey: string) { return this.upload(await this.db.prepare("SELECT * FROM uploads WHERE account_id = ?1 AND idempotency_key = ?2").bind(accountId, idempotencyKey).first()); }
-  async createUpload(upload: UploadRecord) { await this.db.prepare("INSERT INTO uploads(upload_id,account_id,site_id,revision,source_path,title,idempotency_key,format_version,chunk_protocol_version,expected_chunk_count,expected_object_count,declared_bytes,status,created_at,expires_at,result_json) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)").bind(upload.uploadId, upload.accountId, upload.siteId, upload.revision, upload.sourcePath, upload.title, upload.idempotencyKey, upload.formatVersion, upload.chunkProtocolVersion, upload.expectedChunkCount, upload.expectedObjectCount, upload.declaredBytes, upload.status, upload.createdAt, upload.expiresAt, null).run(); }
+  async createUpload(upload: UploadRecord) {
+    const result = await this.db.prepare(`INSERT INTO uploads(upload_id,account_id,site_id,revision,source_path,title,idempotency_key,format_version,chunk_protocol_version,expected_chunk_count,expected_object_count,declared_bytes,status,created_at,expires_at,result_json)
+      SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,NULL
+      WHERE ?4 = 1 OR EXISTS (SELECT 1 FROM sites WHERE account_id = ?2 AND site_id = ?3)`)
+      .bind(upload.uploadId, upload.accountId, upload.siteId, upload.revision, upload.sourcePath, upload.title, upload.idempotencyKey, upload.formatVersion, upload.chunkProtocolVersion, upload.expectedChunkCount, upload.expectedObjectCount, upload.declaredBytes, upload.status, upload.createdAt, upload.expiresAt).run();
+    if (!Number(result.meta?.changes)) throw new ServiceError(404, "NOT_FOUND", "Site not found");
+  }
   async getUpload(uploadId: string) { return this.upload(await this.db.prepare("SELECT * FROM uploads WHERE upload_id = ?1").bind(uploadId).first()); }
   async putUploadChunk(input: { upload: UploadRecord; object: Omit<UploadObjectRecord, "uploadId" | "objectId" | "byteSize">; chunkIndex: number; byteLength: number; bytes: Uint8Array }) {
     let object = this.uploadObject(await this.db.prepare("SELECT * FROM upload_objects WHERE upload_id = ?1 AND path = ?2").bind(input.upload.uploadId, input.object.path).first());
@@ -117,27 +128,38 @@ export class CloudflareD1R2Storage implements PublishStorage {
   async commitUpload(uploadId: string, input: CommitUploadInput) {
     const upload = await this.getUpload(uploadId);
     if (!upload) throw new ServiceError(404, "NOT_FOUND", "Upload not found");
-    const previous = await this.db.prepare("SELECT * FROM sites WHERE site_id = ?1").bind(upload.siteId).first<Record<string, unknown>>();
-    const oldKeys = previous ? await this.db.prepare("SELECT r2_key FROM object_chunks WHERE site_id = ?1").bind(upload.siteId).all<{ r2_key: string }>() : { results: [] };
+    const oldKeys = this.bucket ? await this.db.prepare("SELECT r2_key FROM object_chunks WHERE site_id = ?1").bind(upload.siteId).all<{ r2_key: string }>() : { results: [] };
     const paths = (await this.listUploadObjects(uploadId)).map((object) => object.path).sort();
     const resultJson = JSON.stringify({ siteId: upload.siteId, revision: upload.revision, uploadedPaths: paths });
+    const pendingUpload = "SELECT 1 FROM uploads WHERE upload_id = ?3 AND status = 'open'";
     const statements = [
-      this.db.prepare("INSERT INTO sites(site_id,account_id,title,source_path,current_revision,byte_size,object_count,created_at,updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9) ON CONFLICT(site_id) DO UPDATE SET title=excluded.title,source_path=excluded.source_path,current_revision=excluded.current_revision,byte_size=excluded.byte_size,object_count=excluded.object_count,updated_at=excluded.updated_at").bind(upload.siteId, upload.accountId, upload.title, upload.sourcePath, upload.revision, input.byteSize, input.objectCount, input.now, input.now),
-      this.db.prepare("INSERT OR IGNORE INTO revisions(site_id,revision,created_at) VALUES (?1,?2,?3)").bind(upload.siteId, upload.revision, input.now),
-      this.db.prepare("INSERT OR IGNORE INTO objects(site_id,revision,object_id,kind,path,content_type,encoding,chunk_count,byte_size) SELECT ?1,?2,object_id,kind,path,content_type,encoding,chunk_count,byte_size FROM upload_objects WHERE upload_id = ?3").bind(upload.siteId, upload.revision, uploadId),
+      // Check the previous revision inside the same batch as the publish. An
+      // unpublish removes the upload before any of these writes can run.
+      this.db.prepare(`UPDATE uploads SET status='expired' WHERE upload_id=?1 AND status='open' AND revision > 1
+        AND NOT EXISTS (SELECT 1 FROM sites WHERE site_id=uploads.site_id AND account_id=uploads.account_id AND current_revision=uploads.revision-1)`).bind(uploadId),
+      this.db.prepare(`INSERT INTO sites(site_id,account_id,title,source_path,current_revision,byte_size,object_count,created_at,updated_at)
+        SELECT site_id,account_id,title,source_path,revision,?2,?3,?4,?4 FROM uploads WHERE upload_id=?1 AND status='open'
+        ON CONFLICT(site_id) DO UPDATE SET title=excluded.title,source_path=excluded.source_path,current_revision=excluded.current_revision,byte_size=excluded.byte_size,object_count=excluded.object_count,updated_at=excluded.updated_at`).bind(uploadId, input.byteSize, input.objectCount, input.now),
+      this.db.prepare("INSERT OR IGNORE INTO revisions(site_id,revision,created_at) SELECT site_id,revision,?2 FROM uploads WHERE upload_id=?1 AND status='open'").bind(uploadId, input.now),
+      this.db.prepare(`INSERT OR IGNORE INTO objects(site_id,revision,object_id,kind,path,content_type,encoding,chunk_count,byte_size) SELECT ?1,?2,object_id,kind,path,content_type,encoding,chunk_count,byte_size FROM upload_objects WHERE upload_id = ?3 AND EXISTS (${pendingUpload})`).bind(upload.siteId, upload.revision, uploadId),
       (this.bucket
-        ? this.db.prepare("INSERT OR IGNORE INTO object_chunks(site_id,revision,object_id,chunk_index,r2_key,byte_length) SELECT ?1,?2,object_id,chunk_index,r2_key,byte_length FROM upload_chunks WHERE upload_id = ?3")
-        : this.db.prepare("INSERT OR IGNORE INTO object_chunks(site_id,revision,object_id,chunk_index,r2_key,byte_length,data) SELECT ?1,?2,object_id,chunk_index,r2_key,byte_length,data FROM upload_chunks WHERE upload_id = ?3")).bind(upload.siteId, upload.revision, uploadId),
-      this.db.prepare("DELETE FROM object_chunks WHERE site_id = ?1 AND revision <> ?2").bind(upload.siteId, upload.revision),
-      this.db.prepare("DELETE FROM objects WHERE site_id = ?1 AND revision <> ?2").bind(upload.siteId, upload.revision),
-      this.db.prepare("DELETE FROM revisions WHERE site_id = ?1 AND revision <> ?2").bind(upload.siteId, upload.revision),
+        ? this.db.prepare(`INSERT OR IGNORE INTO object_chunks(site_id,revision,object_id,chunk_index,r2_key,byte_length) SELECT ?1,?2,object_id,chunk_index,r2_key,byte_length FROM upload_chunks WHERE upload_id = ?3 AND EXISTS (${pendingUpload})`)
+        : this.db.prepare(`INSERT OR IGNORE INTO object_chunks(site_id,revision,object_id,chunk_index,r2_key,byte_length,data) SELECT ?1,?2,object_id,chunk_index,r2_key,byte_length,data FROM upload_chunks WHERE upload_id = ?3 AND EXISTS (${pendingUpload})`)).bind(upload.siteId, upload.revision, uploadId),
+      this.db.prepare(`DELETE FROM revisions WHERE site_id = ?1 AND revision <> ?2 AND EXISTS (${pendingUpload})`).bind(upload.siteId, upload.revision, uploadId),
       this.db.prepare("UPDATE uploads SET status='committed', result_json=?1 WHERE upload_id=?2 AND status='open'").bind(resultJson, uploadId),
-      this.db.prepare("DELETE FROM upload_chunks WHERE upload_id = ?1").bind(uploadId),
-      this.db.prepare("DELETE FROM upload_objects WHERE upload_id = ?1").bind(uploadId),
+      this.db.prepare("DELETE FROM upload_objects WHERE upload_id = ?1 AND EXISTS (SELECT 1 FROM uploads WHERE upload_id = ?1 AND status = 'committed')").bind(uploadId),
     ];
-    await this.db.batch(statements);
-    await this.deleteKeys((oldKeys.results || []).map((row) => row.r2_key));
-    return (await this.getSite(upload.accountId, upload.siteId))!;
+    const [, published] = await this.db.batch(statements);
+    if (Number(published.meta?.changes)) {
+      await this.deleteKeys((oldKeys.results || []).map((row) => row.r2_key));
+    } else {
+      const currentUpload = await this.getUpload(uploadId);
+      if (!currentUpload) throw new ServiceError(404, "NOT_FOUND", "Upload not found");
+      if (currentUpload.status !== "committed") throw new ServiceError(409, "CONFLICT", "Site changed after this upload started");
+    }
+    const site = await this.getSite(upload.accountId, upload.siteId);
+    if (!site) throw new ServiceError(404, "NOT_FOUND", "Site not found");
+    return site;
   }
   async expireUploads(now: string) {
     const rows = await this.db.prepare("SELECT upload_id FROM uploads WHERE status='open' AND expires_at <= ?1").bind(now).all<{ upload_id: string }>();
@@ -219,7 +241,7 @@ export class CloudflareD1R2Storage implements PublishStorage {
   private account(row: Record<string, unknown> | null | undefined): AccountRecord | undefined { return row ? { id: String(row.id), email: String(row.email), passwordHash: String(row.password_hash), createdAt: String(row.created_at) } : undefined; }
   private recovery(row: Record<string, unknown> | null | undefined): RecoveryCodeRecord | undefined { return row ? { id: String(row.id), accountId: String(row.account_id), codeHash: String(row.code_hash), createdAt: String(row.created_at), usedAt: row.used_at ? String(row.used_at) : undefined } : undefined; }
   private session(row: Record<string, unknown> | null | undefined): SessionRecord | undefined { return row ? { id: String(row.id), accountId: String(row.account_id), createdAt: String(row.created_at), expiresAt: String(row.expires_at) } : undefined; }
-  private token(row: Record<string, unknown> | null | undefined): TokenRecord | undefined { return row ? { id: String(row.id), accountId: String(row.account_id), name: String(row.name), tokenHash: String(row.token_hash), scope: String(row.scope) as "publish:write", createdAt: String(row.created_at), lastUsedAt: row.last_used_at ? String(row.last_used_at) : undefined, expiresAt: row.expires_at ? String(row.expires_at) : undefined, revokedAt: row.revoked_at ? String(row.revoked_at) : undefined } : undefined; }
+  private token(row: Record<string, unknown> | null | undefined): TokenRecord | undefined { return row ? { id: String(row.id), accountId: String(row.account_id), name: String(row.name), tokenHash: String(row.token_hash), scope: String(row.scope) as TokenRecord["scope"], createdAt: String(row.created_at), lastUsedAt: row.last_used_at ? String(row.last_used_at) : undefined, expiresAt: row.expires_at ? String(row.expires_at) : undefined, revokedAt: row.revoked_at ? String(row.revoked_at) : undefined } : undefined; }
   private site(row: Record<string, unknown> | null | undefined): SiteRecord | undefined { return row ? { siteId: String(row.site_id), accountId: String(row.account_id), title: String(row.title), sourcePath: String(row.source_path), currentRevision: Number(row.current_revision), byteSize: Number(row.byte_size), objectCount: Number(row.object_count), createdAt: String(row.created_at), updatedAt: String(row.updated_at) } : undefined; }
   private upload(row: Record<string, unknown> | null | undefined): UploadRecord | undefined { if (!row) return undefined; return { uploadId: String(row.upload_id), accountId: String(row.account_id), siteId: String(row.site_id), revision: Number(row.revision), sourcePath: String(row.source_path), title: String(row.title), idempotencyKey: String(row.idempotency_key), formatVersion: 1, chunkProtocolVersion: 2, expectedChunkCount: Number(row.expected_chunk_count), expectedObjectCount: Number(row.expected_object_count), declaredBytes: Number(row.declared_bytes), status: String(row.status) as UploadRecord["status"], createdAt: String(row.created_at), expiresAt: String(row.expires_at), result: row.result_json ? JSON.parse(String(row.result_json)) as PublishResultRecord : undefined }; }
   private uploadObject(row: Record<string, unknown> | null | undefined): UploadObjectRecord | undefined { return row ? { uploadId: String(row.upload_id), objectId: String(row.object_id), kind: String(row.kind) as "page" | "asset", path: String(row.path), contentType: String(row.content_type), encoding: String(row.encoding) as "utf8" | "base64", chunkCount: Number(row.chunk_count), byteSize: Number(row.byte_size) } : undefined; }

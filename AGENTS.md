@@ -16,10 +16,12 @@ This file records the durable project requirements that apply to future developm
 ## User-facing interaction requirements
 
 - The note context-menu item must be named exactly `One-Click Publish`.
-- The command palette and ribbon publish entry should remain consistent with `One-Click Publish`.
+- Name the command palette's publish action `One-Click Publish`. Use the plugin's left ribbon icon to open **Published notes**.
 - Do not reintroduce a `Publish current note` or `Last published link` block into the settings page.
-- Do not add a first-line `One-Click Publish` heading to the settings page. The first content should be the product introduction.
-- The settings page should begin with a moderately detailed explanation of what One-Click Publish does: after a one-time Cloudflare setup, it publishes the active Markdown note with one click, can include linked notes, uploads referenced local assets, and copies a stable link after publishing.
+- Put the exact heading `One-Click Publish Setting` at the top of the settings page in both languages.
+- Immediately after the heading, explain how One-Click Publish publishes the active Markdown note after a one-time Cloudflare setup, includes linked notes when requested, uploads referenced local assets, and copies a stable share link.
+- Group the introduction and the **Published notes** button below it in a panel aligned with the settings sections. The ribbon icon, button, and command palette entry open the same management dialog.
+- Present the Cloudflare connection, preferences, and diagnostics in separate sections after the introduction and management button. Keep deployment and Worker version status next to the corresponding action.
 - Keep the project repository link at the bottom of the settings page.
 - The settings page must contain a language selector with English as the default and Chinese as the alternative. Display one language at a time; do not concatenate Chinese and English into the same setting label or description.
 - Keep settings focused on deploying to the user's Cloudflare, plus language, linked-note depth, Obsidian renderer behavior, and optional Debug mode. The official Cloudflare connection remains planned and must not appear as an active settings action. Do not expose service URL or Publish Token fields in the normal settings page.

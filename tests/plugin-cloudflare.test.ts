@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import test from "node:test";
 
+const pluginVersion = JSON.parse(readFileSync(new URL("../plugin/manifest.json", import.meta.url), "utf8")).version;
 const pluginSource = readFileSync(new URL("../plugin/main.js", import.meta.url), "utf8");
 
 function loadPlugin({ desktop = true, fetchImpl, requestImpl, openExternal, electronOpenExternal, windowValue }: { desktop?: boolean; fetchImpl?: typeof fetch; requestImpl?: (request: any) => Promise<any>; openExternal?: (url: string) => void; electronOpenExternal?: (url: string) => void; windowValue?: any } = {}) {
@@ -25,6 +26,7 @@ function loadPlugin({ desktop = true, fetchImpl, requestImpl, openExternal, elec
       async saveData(data: any) { this.data = JSON.parse(JSON.stringify(data)); }
     },
     Notice: class { constructor(message: string) { notices.push(message); } },
+    Modal: class {},
     PluginSettingTab: class {},
     Setting: class {},
     requestUrl: requestImpl || request,
@@ -68,6 +70,40 @@ function jsonResponse(value: unknown, status = 200) {
   return new Response(JSON.stringify({ success: true, result: value }), { status, headers: { "content-type": "application/json" } });
 }
 
+test("the ribbon opens published notes and the publish command remains available", async () => {
+  const { PluginClass } = loadPlugin();
+  const plugin = new PluginClass({ workspace: { on: () => undefined } });
+  const ribbons: { icon: string; title: string; callback: () => void }[] = [];
+  const commands = new Map<string, { id: string; name: string; callback: () => void }>();
+  const ribbonAttributes = new Map<string, string>();
+  const actions: string[] = [];
+
+  plugin.data = { language: "zh" };
+  plugin.registerEvent = () => undefined;
+  plugin.addSettingTab = () => undefined;
+  plugin.addCommand = (command: { id: string; name: string; callback: () => void }) => commands.set(command.id, command);
+  plugin.addRibbonIcon = (icon: string, title: string, callback: () => void) => {
+    ribbons.push({ icon, title, callback });
+    return { setAttribute: (name: string, value: string) => ribbonAttributes.set(name, value) };
+  };
+  plugin.openPublishedNotes = () => actions.push("published notes");
+  plugin.publishCurrentNote = () => actions.push("publish");
+
+  await plugin.onload();
+  assert.equal(ribbons.length, 1);
+  assert.equal(ribbons[0].icon, "file-check");
+  assert.equal(ribbons[0].title, "Published notes");
+  assert.equal(ribbonAttributes.get("aria-label"), "已发布笔记");
+  ribbons[0].callback();
+  commands.get("published-notes")?.callback();
+  assert.equal(commands.get("publish-current-note")?.name, "One-Click Publish");
+  commands.get("publish-current-note")?.callback();
+  assert.deepEqual(actions, ["published notes", "published notes", "publish"]);
+
+  await plugin.saveSettings({ language: "en" });
+  assert.equal(ribbonAttributes.get("aria-label"), "Published notes");
+});
+
 test("direct personal deployment uses PKCE, creates isolated Cloudflare resources, and revokes the OAuth token", async () => {
   const calls: string[] = [];
   let authorizationUrl = "";
@@ -100,13 +136,13 @@ test("direct personal deployment uses PKCE, creates isolated Cloudflare resource
     if (path.endsWith("/subdomain") && method === "POST") { assert.equal(JSON.parse(String(init.body)).enabled, true); return jsonResponse({ enabled: true }); }
     if (path.endsWith("/secrets/BOOTSTRAP_SECRET") && method === "DELETE") return jsonResponse({});
     if (path.endsWith("/query") && method === "POST") return jsonResponse([{ success: true }]);
-    if (path === "/healthz") return new Response(JSON.stringify({ status: "ok", service: "publish-note", version: "0.4.1" }));
+    if (path === "/healthz") return new Response(JSON.stringify({ status: "ok", service: "publish-note", version: pluginVersion }));
     if (path.includes("/workers/scripts/") && method === "PUT") {
       const form = await new Response(init.body, { headers: init.headers }).formData();
       const metadata = JSON.parse(String(form.get("metadata")));
       assert.equal(metadata.main_module, "index.js");
       assert.equal(metadata.bindings.find((binding: any) => binding.type === "d1").id, "d1-uuid");
-      assert.equal(metadata.bindings.find((binding: any) => binding.name === "PUBLISH_NOTE_VERSION").text, "0.4.1");
+      assert.equal(metadata.bindings.find((binding: any) => binding.name === "PUBLISH_NOTE_VERSION").text, pluginVersion);
       assert.match(await (form.get("index.js") as File).text(), /export/);
       return jsonResponse({});
     }
@@ -193,11 +229,11 @@ test("updates an existing personal Worker in place so new publishing limits take
       const form = await new Response(init.body, { headers: init.headers }).formData();
       const module = await (form.get("index.js") as File).text();
       const metadata = JSON.parse(String(form.get("metadata")));
-      assert.equal(metadata.bindings.find((binding: any) => binding.name === "PUBLISH_NOTE_VERSION").text, "0.4.1");
+      assert.equal(metadata.bindings.find((binding: any) => binding.name === "PUBLISH_NOTE_VERSION").text, pluginVersion);
       assert.doesNotMatch(module, /Account site limit exceeded|MAX_SITE_COUNT|Account storage quota exceeded|MAX_ACCOUNT_BYTES|52428800/);
       return jsonResponse({});
     }
-    if (path === "/healthz") return new Response(JSON.stringify({ status: "ok", service: "publish-note", version: "0.4.1" }));
+    if (path === "/healthz") return new Response(JSON.stringify({ status: "ok", service: "publish-note", version: pluginVersion }));
     if (path === "/__internal/provision/reconnect") return new Response(JSON.stringify({ accountId: "historical-account", publishToken: "pn_updated_token" }), { status: 200 });
     if (path.endsWith("/secrets/BOOTSTRAP_SECRET") && method === "DELETE") return jsonResponse({});
     throw new Error(`Unexpected Cloudflare request: ${method} ${url}`);
@@ -631,7 +667,7 @@ test("personal deployment reuses a recognized historical One-Click Publish D1 an
       assert.equal(metadata.bindings.find((binding: any) => binding.name === "DB").id, "historical-db");
       return jsonResponse({});
     }
-    if (path === "/healthz") return new Response(JSON.stringify({ status: "ok", service: "publish-note", version: "0.4.1" }));
+    if (path === "/healthz") return new Response(JSON.stringify({ status: "ok", service: "publish-note", version: pluginVersion }));
     if (path === "/__internal/provision/reconnect") return new Response(JSON.stringify({ accountId: "historical-account", publishToken: "pn_reconnected" }), { status: 200 });
     if (path.endsWith("/secrets/BOOTSTRAP_SECRET") && method === "DELETE") return jsonResponse({});
     throw new Error(`Unexpected Cloudflare request: ${method} ${url}`);
@@ -698,7 +734,7 @@ test("personal deployment creates only the missing resource when a Worker or D1 
         assert.equal(metadata.bindings.find((binding: any) => binding.name === "DB").id, scenario.expectedDatabase, scenario.name);
         return jsonResponse({});
       }
-    if (path === "/healthz") return new Response(JSON.stringify({ status: "ok", service: "publish-note", version: "0.4.1" }));
+    if (path === "/healthz") return new Response(JSON.stringify({ status: "ok", service: "publish-note", version: pluginVersion }));
       if (path === scenario.initPath) return new Response(JSON.stringify({ accountId: "target-account", publishToken: "pn_personal_token" }), { status: 201 });
       if (path.endsWith("/secrets/BOOTSTRAP_SECRET") && method === "DELETE") return jsonResponse({});
       throw new Error(`Unexpected Cloudflare request: ${method} ${url}`);
@@ -1039,7 +1075,7 @@ function provisioningFixture(failStage = "", cleanupFails = false) {
     if (path === "/workers/scripts/publish-note") return ["worker_upload", "unknown_upload"].includes(failStage) ? failure() : jsonResponse({});
     if (path.endsWith("/subdomain")) return failStage === "worker_enable" ? failure() : jsonResponse({ enabled: true });
     if (path.endsWith("/query")) return jsonResponse([{ success: failStage !== "migration" }]);
-    if (path === "/healthz") return new Response(JSON.stringify({ status: "ok", service: failStage === "ready_check" ? "wrong-service" : "publish-note", version: "0.4.1" }));
+    if (path === "/healthz") return new Response(JSON.stringify({ status: "ok", service: failStage === "ready_check" ? "wrong-service" : "publish-note", version: pluginVersion }));
     if (path === "/__internal/provision/initialize") return failStage === "initialize" ? new Response("Claim consumed", { status: 403 }) : new Response('{"publishToken":"pn_test"}', { status: 201 });
     throw new Error(`Unexpected request: ${method} ${path}`);
   };
@@ -1147,7 +1183,7 @@ test("disconnecting stays local, avoids native confirmation, and leaves settings
 test("shows the Worker update action only when the saved Worker state needs remediation", () => {
   const { PluginClass } = loadPlugin({ desktop: false });
   const workerState = PluginClass.__testing.workerVersionUiState;
-  const current = { ...personalSettings, workerVersion: "0.4.1", workerVersionStatus: "current", workerVersionCheckedAt: Date.now() };
+  const current = { ...personalSettings, workerVersion: pluginVersion, workerVersionStatus: "current", workerVersionCheckedAt: Date.now() };
   assert.equal(workerState(current), "current");
   assert.equal(workerState({ ...current, workerVersion: "0.3.9", workerVersionStatus: "outdated" }), "needs_update");
   assert.equal(workerState({ ...current, workerVersion: "", workerVersionStatus: "unreachable" }), "needs_update");
@@ -1188,10 +1224,10 @@ test("historical Worker versions are detected and publishing is paused until the
   assert.equal(requests.length, 1);
   assert.match(notices.at(-1) || "", /0\.3\.6/);
 
-  remoteVersion = "0.4.1";
+  remoteVersion = pluginVersion;
   const current = await plugin.refreshWorkerVersion({ force: true });
   assert.equal(current.status, "current");
-  assert.equal(current.version, "0.4.1");
+  assert.equal(current.version, pluginVersion);
   assert.equal(plugin.settings.workerVersionStatus, "current");
 });
 
@@ -1200,7 +1236,7 @@ test("publishing pins one connection across concurrent sync and does not call Cl
   let plugin: any;
   const { PluginClass, dependencies } = loadPlugin({ desktop: false, requestImpl: async ({ url, headers }) => {
     requests.push({ url, token: headers.authorization });
-    if (url.endsWith("/healthz")) return { status: 200, json: { status: "ok", service: "publish-note", version: "0.4.1" } };
+    if (url.endsWith("/healthz")) return { status: 200, json: { status: "ok", service: "publish-note", version: pluginVersion } };
     assert.ok(url.startsWith("https://personal.example.test/"));
     assert.equal(headers.authorization, "Bearer pn_personal");
     if (url.endsWith("/v1/sites/uploads")) {
@@ -1218,6 +1254,86 @@ test("publishing pins one connection across concurrent sync and does not call Cl
   assert.equal(requests.filter((request) => request.url.includes("/v1/")).length, 3);
   assert.equal(plugin.settings.publishToken, "pn_other");
   assert.deepEqual(dependencies, ["obsidian"]);
+});
+
+test("published notes come from the connected Worker and clear only matching metadata after confirmed unpublish", async () => {
+  const renamed = { path: "Renamed.md", extension: "md" };
+  const replaced = { path: "Old name.md", extension: "md" };
+  const frontmatter = new Map([
+    [renamed, { share_site_id: "live-site", share_link: "https://old.example.test/s/live-site/", share_updated: "earlier", tags: ["keep"] }],
+    [replaced, { share_site_id: "another-site", share_link: "https://personal.example.test/s/another-site/", share_updated: "earlier", tags: ["other"] }],
+  ]);
+  let answer = { status: 412, json: { code: "CONFLICT", error: "Site changed since it was listed" } } as { status: number; json: Record<string, unknown> };
+  let deletes = 0;
+  let writes = 0;
+  const { PluginClass, dependencies } = loadPlugin({ desktop: false, requestImpl: async ({ url, method, headers, body }) => {
+    assert.equal(headers.authorization, "Bearer pn_personal");
+    if (method === "GET") {
+      assert.equal(url, "https://personal.example.test/v1/published-notes");
+      return { status: 200, json: { sites: [
+        { siteId: "live-site", title: "Live note", sourcePath: "Old name.md", revision: 4, updatedAt: "2026-12-01T00:00:00.000Z" },
+        { siteId: "somewhere-else", title: "A note from another vault", sourcePath: "Absent.md", revision: 1, updatedAt: "2026-11-01T00:00:00.000Z" },
+      ] } };
+    }
+    assert.equal(method, "DELETE");
+    assert.equal(url, "https://personal.example.test/v1/published-notes/live-site");
+    assert.equal(headers["if-match"], '"4"');
+    assert.equal(body, undefined);
+    deletes += 1;
+    return answer;
+  } });
+  const plugin = new PluginClass({
+    vault: { getMarkdownFiles: () => [renamed, replaced] },
+    metadataCache: { getFileCache: (file: typeof renamed) => ({ frontmatter: frontmatter.get(file) }) },
+    fileManager: { processFrontMatter: async (file: typeof renamed, edit: (values: unknown) => void) => {
+      assert.equal(answer.json.ok, true);
+      assert.equal(file, renamed);
+      writes += 1;
+      edit(frontmatter.get(file));
+    } },
+  });
+  plugin.data = { ...personalSettings, lastPublishedUrl: "https://old.example.test/s/live-site/" };
+  const { sites, connection } = await plugin.loadPublishedNotes();
+  assert.equal(sites.length, 2);
+  assert.equal(sites[0].url, "https://personal.example.test/s/live-site/");
+  await assert.rejects(() => plugin.unpublishNote(sites[0], connection), (error: { status: number }) => error.status === 412);
+  assert.equal(writes, 0);
+  assert.equal(plugin.data.lastPublishedUrl, "https://old.example.test/s/live-site/");
+  plugin.data = { ...plugin.data, selfPublishToken: "pn_changed" };
+  await assert.rejects(() => plugin.unpublishNote(sites[0], connection), (error: { code: string }) => error.code === "CONNECTION_CHANGED");
+  assert.equal(deletes, 1);
+  plugin.data = { ...plugin.data, selfPublishToken: "pn_personal" };
+  answer = { status: 200, json: {} };
+  await assert.rejects(() => plugin.unpublishNote(sites[0], connection), /did not confirm/);
+  assert.equal(writes, 0);
+  answer = { status: 200, json: { ok: true } };
+  assert.equal(await plugin.unpublishNote(sites[0], connection), true);
+  assert.equal(writes, 1);
+  assert.deepEqual(frontmatter.get(renamed), { tags: ["keep"] });
+  assert.equal(frontmatter.get(replaced)?.share_site_id, "another-site");
+  assert.equal(plugin.data.lastPublishedUrl, "");
+  assert.deepEqual(dependencies, ["obsidian"]);
+});
+
+test("republishing can recover a stale site ID after a separate device unpublished it", async () => {
+  const starts: any[] = [];
+  const { PluginClass } = loadPlugin({ desktop: false, requestImpl: async ({ url, body }) => {
+    if (url.endsWith("/v1/sites/uploads")) {
+      starts.push(JSON.parse(body));
+      return starts.length === 1
+        ? { status: 404, json: { code: "NOT_FOUND", error: "Site not found" } }
+        : { status: 200, json: { uploadId: "new-upload" } };
+    }
+    return { status: 200, json: { siteId: "new-site", url: "https://personal.example.test/s/new-site" } };
+  } });
+  const plugin = new PluginClass({});
+  plugin.data = personalSettings;
+  const bundle = { formatVersion: 1, sourcePath: "test.md", title: "Test", pages: [{ path: "index.html", body: "<h1>Test</h1>", contentType: "text/html", encoding: "utf8" }], assets: [] };
+  assert.equal((await plugin.publishBundle(bundle, "gone", "test.md")).siteId, "new-site");
+  assert.equal(starts.length, 2);
+  assert.equal(starts[0].siteId, "gone");
+  assert.equal(starts[1].siteId, undefined);
+  assert.equal(starts[0].idempotencyKey, starts[1].idempotencyKey);
 });
 
 test("official first connection works on desktop and mobile and subsequent selection skips authorization", async () => {

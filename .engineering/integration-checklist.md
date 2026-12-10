@@ -9,6 +9,9 @@
 - [x] 大发布包使用 C-005 protocol v2：页面 UTF-8 拼接、二进制 chunk 独立 base64 解码、最后原子提交；分片/提交失败不会切换旧 revision。
 - [x] C-009 发布产物契约已冻结：`plugin/` 源文件生成根目录镜像、Release 暂存包和 Vault runtime，版本与内容必须一致。
 - [x] C-010 个人自定义域名契约已冻结：同一 Cloudflare 账户的 active Zone 支持根域名/子域名，每个 Worker 一个主域名，workers.dev 保留为 fallback。
+- [x] C-011 定义已发布笔记列表、站点管理权限、revision 确认和本地属性清理条件。
+- [x] C-011 已在 Obsidian 1.15.1 隔离 Vault 和本地 Cloudflare Worker/D1 中验收。返回确认页保留两条记录，确认取消发布后目标根页、引用页和资源返回 404，另一条发布返回 200。目标 Markdown 正文及非发布属性经前后比对保持一致。英文和中文弹窗均已查看。
+- [x] 2026-12-10 在 Obsidian 1.15.1 验收个人 Worker 从 0.4.1 原地升级至 0.4.2。Cloudflare 控制台确认 D1 绑定 UUID 和两个发布域名一致。一条旧链接升级前后均返回 200，HTML 响应字节一致。新测试笔记发布返回 200，取消发布后两个域名均返回 404，列表移除测试记录。16 条已有发布链接均返回 200，测试 Markdown 正文和非发布属性保留。
 
 ## Work-package gate
 
@@ -51,6 +54,10 @@
 - [x] Worker 通过自定义域名访问时使用请求 origin 生成分享链接；未绑定或解绑后继续使用 Worker origin。
 - [x] 插件设置页提供“部署到我的 Cloudflare”，桌面版直接调用 Cloudflare OAuth/API 并保存 Worker URL/Publish Token；插件源码不包含 Cloudflare 管理 Token 或 client secret，也不请求 provisioning control plane。
 - [x] Computer Use 手工验证 Obsidian 1.13.7 设置页：当前只保留“部署到我的 Cloudflare”入口；移动端部署按钮禁用并显示“请先在桌面版完成部署”，Debug 关闭时不展示日志；官方连接入口保留为规划，不在当前设置页提供。
+- [x] 0.4.3 已在 Obsidian 1.15.1 的隔离 Vault 验证。英文和中文设置页都先显示 `One-Click Publish Setting`，再显示对应语言的产品介绍。命令面板中的 `One-Click Publish: Published notes` 可以打开已发布笔记弹窗。
+- [x] 0.4.4 已在 Obsidian 1.15.1 的隔离 Vault 验证。英文和中文设置页的已发布笔记按钮位于介绍下方，点击后在设置窗口内打开管理弹窗并读取测试记录。插件列表中显示更新后的简介。
+- [x] 0.4.5 已在 Obsidian 1.15.1 的隔离 Vault 验证。左侧带勾文档图标和设置页按钮可打开同一发布列表。命令面板和笔记右键仍有发布入口。中英文设置分组、Worker 当前与待更新状态、取消连接和解绑确认均已核对。
+- [x] 0.4.6 已在 Obsidian 1.15.1 隔离 Vault 核对中英文首屏。介绍与“已发布笔记”按钮共用设置面板，两侧与下方分组对齐。个人 Vault 已重新加载相同产物，原有发布列表可读取。
 - [x] 设置页提供“取消连接”：仅清除当前 Vault 的 Worker 地址和 Publish Token，保留 Cloudflare 资源、已发布网站和其他设备连接，并在执行前确认。
 - [x] 目标 Worker 提供一次性签名初始化接口，不要求用户填写邮箱、密码、恢复码或 Bootstrap Secret；初始化后删除 Worker secret。
 - [ ] 公开 OAuth Client ID 注入正式插件构建、Cloudflare API 资源创建和桌面端真实部署待 staging 凭据。

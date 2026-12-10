@@ -51,7 +51,7 @@ git diff --check
 npm run update:plugin
 ```
 
-该命令会构建内嵌 Worker、生成根目录 `manifest.json` 和 `main.js` 镜像、准备 `dist/obsidian-release/`、检查字节级一致性，并将运行时同步到开发 Vault。
+该命令会构建内嵌 Worker、生成根目录 `manifest.json` 和 `main.js` 镜像、准备 `dist/obsidian-release/`、检查字节级一致性，并将运行时同步到仓库的 `Vault/`。需要同时同步到另一个测试 Vault 时，设置 `OBSIDIAN_VAULT_PATH`。
 
 Release 暂存目录只能包含：
 

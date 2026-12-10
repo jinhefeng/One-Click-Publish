@@ -13,7 +13,8 @@ import {
   sha256,
   verifyPassword,
 } from "./crypto.ts";
-import type { AccountRecord, CommitUploadInput, DeviceAuthorizationRecord, PublishResultRecord, SessionRecord, SiteRecord, StorageUsage, TokenRecord, UploadRecord } from "./models.ts";
+import { SITE_MANAGEMENT_SCOPE } from "./models.ts";
+import type { AccountRecord, CommitUploadInput, DeviceAuthorizationRecord, PublishResultRecord, SessionRecord, SiteRecord, StorageUsage, TokenRecord, TokenScope, UploadRecord } from "./models.ts";
 import type { PublishStorage } from "./storage.ts";
 
 export const UPLOAD_TTL_MS = 24 * 60 * 60 * 1000;
@@ -35,7 +36,7 @@ export interface AuthContext {
 export interface PublishTokenView {
   id: string;
   name: string;
-  scope: "publish:write";
+  scope: TokenScope;
   createdAt: string;
   lastUsedAt?: string;
   expiresAt?: string;
@@ -116,7 +117,7 @@ export class PublishService {
     await this.storage.revokeAccountTokens(account.id, this.currentIso());
   }
 
-  async authenticatePublishToken(value: string | undefined): Promise<AuthContext> {
+  async authenticatePublishToken(value: string | undefined, requiredScope: TokenScope = "publish:write"): Promise<AuthContext> {
     const token = String(value || "");
     if (!token.startsWith("pn_")) throw new ServiceError(401, "UNAUTHORIZED", "Unauthorized");
     const record = await this.storage.getTokenByHash(await sha256(token));
@@ -125,17 +126,20 @@ export class PublishService {
     }
     const account = await this.storage.getAccount(record.accountId);
     if (!account) throw new ServiceError(401, "UNAUTHORIZED", "Unauthorized");
+    if (record.scope !== requiredScope && record.scope !== SITE_MANAGEMENT_SCOPE) {
+      throw new ServiceError(403, "FORBIDDEN", "This token does not have the required permission");
+    }
     await this.storage.touchToken(record.id, this.currentIso());
     return { account, token: record };
   }
 
-  async createToken(accountId: string, name = "Obsidian plugin", expiresAt?: string): Promise<{ token: string; view: PublishTokenView }> {
+  async createToken(accountId: string, name = "Obsidian plugin", expiresAt?: string, scope: TokenScope = "publish:write"): Promise<{ token: string; view: PublishTokenView }> {
     const account = await this.storage.getAccount(accountId);
     if (!account) throw new ServiceError(401, "UNAUTHORIZED", "Unauthorized");
     if (expiresAt && !Number.isFinite(Date.parse(expiresAt))) throw new ServiceError(400, "BAD_REQUEST", "Invalid token expiry");
     const token = randomSecret("pn_", 32);
     const record: TokenRecord = {
-      id: randomId(16), accountId, name: normalizeTokenName(name), tokenHash: await sha256(token), scope: "publish:write", createdAt: this.currentIso(), expiresAt,
+      id: randomId(16), accountId, name: normalizeTokenName(name), tokenHash: await sha256(token), scope, createdAt: this.currentIso(), expiresAt,
     };
     await this.storage.createToken(record);
     return { token, view: tokenView(record) };
@@ -201,7 +205,7 @@ export class PublishService {
     const email = `owner-${suffix}@selfhosted.publish-note.invalid`;
     const password = randomSecret("", 32);
     const result = await this.register({ email, password });
-    const issued = await this.createToken(result.account.id, input.tokenName || "Obsidian plugin");
+    const issued = await this.createToken(result.account.id, input.tokenName || "Obsidian plugin", undefined, SITE_MANAGEMENT_SCOPE);
     if (!(await this.storage.consumeBootstrap(this.currentIso()))) {
       await this.storage.deleteAccount(result.account.id);
       throw new ServiceError(409, "CONFLICT", "Provisioning is unavailable");
@@ -220,7 +224,7 @@ export class PublishService {
     }
     const account = await this.storage.findProvisioningAccount();
     if (!account) throw new ServiceError(404, "NOT_FOUND", "Reconnection account is unavailable");
-    const issued = await this.createToken(account.id, input.tokenName || "Obsidian plugin");
+    const issued = await this.createToken(account.id, input.tokenName || "Obsidian plugin", undefined, SITE_MANAGEMENT_SCOPE);
     return { accountId: account.id, publishToken: issued.token };
   }
 
@@ -282,8 +286,10 @@ export class PublishService {
 
   async getUsage(accountId: string): Promise<StorageUsage> { return this.storage.getUsage(accountId); }
   async listSites(accountId: string): Promise<SiteRecord[]> { return this.storage.listSites(accountId); }
-  async deleteSite(context: AuthContext, siteId: string): Promise<void> {
-    if (!(await this.storage.deleteSite(context.account.id, siteId))) throw new ServiceError(404, "NOT_FOUND", "Site not found");
+  async deleteSite(context: AuthContext, siteId: string, expectedRevision?: number): Promise<void> {
+    const result = await this.storage.deleteSite(context.account.id, siteId, expectedRevision);
+    if (result === "missing") throw new ServiceError(404, "NOT_FOUND", "Site not found");
+    if (result === "changed") throw new ServiceError(412, "CONFLICT", "Site changed since it was listed");
   }
 
   async viewer(siteId: string, path: string) {

@@ -51,7 +51,7 @@ Only edit `plugin/manifest.json` and `plugin/main.js` as plugin release sources.
 npm run update:plugin
 ```
 
-This command builds the embedded Worker artifact, generates the root `manifest.json` and `main.js` mirrors, prepares `dist/obsidian-release/`, checks byte parity, and syncs the runtime into the development Vault.
+This command builds the embedded Worker artifact, generates the root `manifest.json` and `main.js` mirrors, prepares `dist/obsidian-release/`, checks byte parity, and syncs the runtime into the repository's `Vault/`. Set `OBSIDIAN_VAULT_PATH` to also sync a separate test vault.
 
 The exact release staging directory contains only:
 

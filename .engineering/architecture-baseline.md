@@ -15,9 +15,9 @@
 
 | Boundary | Responsibility | Owner | Depends on | Exposes |
 |---|---|---|---|---|
-| Obsidian Plugin | 读取当前笔记、按深度遍历可选的引用页面、提供命令/设置、优先调用 Obsidian 原生 Markdown/plugin renderer、采集引用资源、按小块队列调用发布服务、保存 siteId | T4 | Obsidian API, Compiler fallback, Publish API | 用户交互 |
+| Obsidian Plugin | 读取当前笔记、按深度遍历可选的引用页面、优先调用 Obsidian 原生 Markdown/plugin renderer、采集引用资源、按小块队列调用发布服务、保存 siteId。工具栏、设置页按钮和命令面板均可打开已发布笔记弹窗 | T4 | Obsidian API, Compiler fallback, Publish API | 用户交互 |
 | Content Compiler | 将根 Markdown、引用页面和本地资源转换为确定性的 PublishBundle，作为原生渲染不可用时的回退 | T2 | Shared contracts | `PublishBundle` |
-| Worker HTTP Router | 解析 HTTP、JSON/form、Cookie/Bearer、控制台和公开 Viewer 路由 | T3 | Portable core | C-002/C-004 |
+| Worker HTTP Router | 解析 HTTP、JSON/form、Cookie/Bearer、控制台、站点管理和公开 Viewer 路由 | T3 | Portable core | C-002/C-004/C-011 |
 | Portable Publish/Auth Core | 账户、恢复码、设备授权、Token、上传会话、提交和 viewer 查询 | T3 | `PublishStorage`, Web Crypto | service API |
 | Storage | 保存 revision 资源和站点元数据，支持原子 current 指针 | T3 | 官方 R2/D1、个人 D1 BLOB 或本地适配器 | `PublishStorage` |
 | Console | 登录、注册、setup、Token、用量和站点删除的最小 HTML 页面 | T3 | Worker Router, Core | Browser UI |

@@ -1,9 +1,9 @@
 {
   "id": "one-click-publish",
   "name": "One-Click Publish",
-  "version": "0.4.1",
+  "version": "0.4.6",
   "minAppVersion": "1.5.0",
-  "description": "Publish the active note with one click after a one-time Cloudflare setup, including linked pages and local assets.",
+  "description": "Publish notes with one click through Cloudflare, including linked pages and local assets. View and unpublish shares while keeping the Markdown originals in your vault.",
   "author": "Jin Hefeng",
   "authorUrl": "https://github.com/jinhefeng",
   "isDesktopOnly": false

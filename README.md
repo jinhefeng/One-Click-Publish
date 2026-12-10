@@ -37,7 +37,7 @@ Then open **Settings → Community plugins** and enable **One-Click Publish**.
 2. Click **Deploy to my Cloudflare** and complete the one-time Cloudflare authorization.
 3. Open the Markdown note you want to publish.
 4. Optionally enter a root domain or subdomain from the same Cloudflare account under **Custom domain**, then click **Bind domain**.
-5. Choose **One-Click Publish** from the command palette, ribbon, or note context menu.
+5. Choose **One-Click Publish** from the command palette or the note's context menu.
 6. Open the copied link or find it in the note frontmatter.
 
 The first deployment creates a private Worker and D1 database in your Cloudflare account. The plugin stores only the Worker URL and scoped Publish Token in the Vault after deployment. The Cloudflare access token is used in memory and revoked after setup.
@@ -62,13 +62,11 @@ The active note is always the share root. Local images and supported referenced 
 
 ## Settings
 
-- **Language**: English by default, with Chinese available.
-- **Linked page depth**: controls linked-note traversal.
-- **Use Obsidian renderer**: preserves Obsidian rendering when supported.
-- **Custom domain**: optionally binds one root domain or subdomain in the connected Cloudflare account.
-- **Update Cloudflare Worker**: appears only when the connected personal Worker needs a refresh, and updates it without replacing published data.
-- **Worker compatibility check**: compares the online Worker version with the plugin version in settings and before each publish; historical or unverifiable Workers must be updated first.
-- **Debug mode**: shows sanitized deployment and publishing diagnostics when troubleshooting.
+Open **Settings → Community plugins → One-Click Publish** to find the **One-Click Publish Setting** page.
+
+- **Cloudflare connection** shows your Worker status and lets you set up, update, disconnect, or bind a **Custom domain**. Settings and publishing both check Worker compatibility. **Update Cloudflare Worker** appears when the connected Worker needs a refresh and preserves published data.
+- **Preferences** groups the interface language (English by default, with Chinese available), **Linked page depth**, and **Use Obsidian renderer**.
+- **Diagnostics** contains **Debug mode** and the sanitized deployment and publishing logs used for troubleshooting.
 
 The normal settings page does not ask for a service URL or Publish Token. The official hosted connection is planned; the current supported path deploys to your own Cloudflare account.
 
@@ -83,6 +81,14 @@ The normal settings page does not ask for a service URL or Publish Token. The of
 ## Updating a published note
 
 One-Click Publish stores the site ID in the root note's frontmatter. Publishing the same root note again updates the existing site instead of creating a new link.
+
+## Managing published notes
+
+Click the **Published notes** icon in the left ribbon. You can also select the button in the introduction panel of **Settings → One-Click Publish**, or run **One-Click Publish: Published notes** from the command palette. The list shows the root notes currently published on your connected Worker, with their note paths and links. Use **Refresh** to check for changes made on another device.
+
+Choose **Unpublish** next to a note, review the title and link, then confirm. The public copy and the pages and assets included in that share become unavailable. The original Markdown stays in your vault. After the Worker confirms removal, the plugin clears the matching note's publishing properties. Publishing it again creates a new link.
+
+If you already use a personal Worker, choose **Update Cloudflare Worker** in One-Click Publish settings on desktop to enable management and keep your existing published notes. Sync the updated plugin settings to your other devices. Listing and unpublishing work from Obsidian without opening the Cloudflare dashboard.
 
 ## Troubleshooting
 

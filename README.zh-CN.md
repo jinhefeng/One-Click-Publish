@@ -37,7 +37,7 @@
 2. 点击**部署到我的 Cloudflare**，完成一次 Cloudflare 授权。
 3. 打开要发布的 Markdown 笔记。
 4. 可选：在**自定义域名**设置中填写同一 Cloudflare 账户内的根域名或子域名，然后点击**绑定域名**。
-5. 从命令面板、功能区或笔记右键菜单选择 **One-Click Publish**。
+5. 从命令面板或笔记右键菜单选择 **One-Click Publish**。
 6. 打开自动复制的链接，或在笔记 frontmatter 中查看链接。
 
 首次部署会在你的 Cloudflare 账户中创建私有 Worker 和 D1 数据库。部署完成后，插件只在 Vault 中保存 Worker 地址和受限的 Publish Token；Cloudflare access token 只在内存中使用，完成部署后会撤销。
@@ -62,13 +62,11 @@ Cloudflare 主连接和自定义域名绑定是两套独立设置。解绑自定
 
 ## 设置
 
-- **语言**：默认英文，也可以切换为中文。
-- **引用页面深度**：控制链接笔记的遍历范围。
-- **使用 Obsidian 渲染器**：在支持时保留 Obsidian 的渲染效果。
-- **自定义域名**：可选绑定当前 Cloudflare 账户内的一个根域名或子域名。
-- **更新 Cloudflare Worker**：仅在已连接的个人 Worker 需要刷新时显示；更新不会替换已发布的数据。
-- **Worker 兼容性检查**：在设置页和每次发布前比较线上 Worker 与插件版本；历史版本或无法确认版本的 Worker 必须先更新。
-- **调试模式**：排查问题时显示脱敏后的部署和发布诊断信息。
+打开 **设置 → 社区插件 → One-Click Publish**，页面顶部会显示 **One-Click Publish Setting**。
+
+- **Cloudflare 连接**显示 Worker 状态，可部署、更新、取消连接或绑定**自定义域名**。设置页和每次发布前都会检查 Worker 兼容性。需要时会显示**更新 Cloudflare Worker**，更新会保留已发布数据。
+- **偏好设置**集中管理语言（默认英文，也可切换为中文）、**引用页面深度**和**使用 Obsidian 渲染器**。
+- **诊断**提供**调试模式**和脱敏的部署及发布日志，便于排查问题。
 
 普通设置页不会要求填写服务地址或 Publish Token。官方托管连接仍在规划中；当前支持的路径是部署到你自己的 Cloudflare 账户。
 
@@ -83,6 +81,14 @@ Cloudflare 主连接和自定义域名绑定是两套独立设置。解绑自定
 ## 更新已发布笔记
 
 One-Click Publish 会在根笔记 frontmatter 中保存站点 ID。再次发布同一个根笔记时，会更新原有网站，而不是创建新的链接。
+
+## 管理已发布笔记
+
+点击左侧工具栏的**已发布笔记**图标。你也可以在**设置 → One-Click Publish** 的介绍区点击**已发布笔记**，或在命令面板运行 **One-Click Publish: Published notes**。弹窗列出当前 Worker 上仍在发布的根笔记，可查看笔记路径并打开链接。点击**刷新**可以查看其他设备上的变更。
+
+点击笔记旁的 **取消发布**，核对标题和链接后确认。该链接的公开副本及其包含的页面和资源将无法访问，Vault 中的 Markdown 原文会保留。Worker 确认移除后，插件会清除对应笔记的发布属性。以后重新发布时会生成新链接。
+
+已有个人 Worker 的用户可在 Obsidian 桌面版的 One-Click Publish 设置中选择 **更新 Cloudflare Worker**，保留已有发布记录并启用管理功能。更新后，将插件设置同步到其他设备。查看和取消发布都可以在 Obsidian 中完成，无需打开 Cloudflare 管理后台。
 
 ## 常见问题
 

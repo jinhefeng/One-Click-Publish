@@ -20,12 +20,15 @@ export interface SessionRecord {
   expiresAt: string;
 }
 
+export const SITE_MANAGEMENT_SCOPE = "publish:write sites:manage";
+export type TokenScope = "publish:write" | typeof SITE_MANAGEMENT_SCOPE;
+
 export interface TokenRecord {
   id: string;
   accountId: string;
   name: string;
   tokenHash: string;
-  scope: "publish:write";
+  scope: TokenScope;
   createdAt: string;
   lastUsedAt?: string;
   expiresAt?: string;

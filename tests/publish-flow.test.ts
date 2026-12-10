@@ -53,12 +53,13 @@ test("plugin exposes direct desktop Cloudflare deployment while keeping official
   assert.match(source, /async disconnectCloudflare\(\)/);
   assert.match(source, /copy\.disconnectCloudflare/);
   assert.match(source, /deploymentWorkerUrl: ""/);
-  assert.match(source, /if \(hasPersonal\) cloudflareSetting\.addButton/);
+  assert.match(source, /if \(hasPersonal && !this\.disconnectPending\) \{\s+cloudflareSetting\.addButton/);
   assert.doesNotMatch(source, /\.setName\(copy\.connectOfficialCloudflare\)/);
+  assert.match(source, /new Setting\((\w+)\)\.setName\(copy\.settingsIntro\);\s*new Setting\(\1\)\s*\.setDesc\(copy\.settingsIntroDetails\)/);
   assert.match(source, /if \(this\.plugin\.settings\.debugMode && deploymentLogs\.length\)/);
   assert.match(source, /if \(this\.plugin\.settings\.debugMode\) \{/);
-  assert.ok(source.indexOf(".setName(copy.debugMode)") > source.indexOf(".setName(copy.nativeRenderer)"));
-  assert.ok(source.indexOf(".setName(copy.debugMode)") < source.indexOf(".setName(copy.repository)"));
+  assert.ok(source.indexOf("this.renderDiagnostics(") > source.indexOf("this.renderPreferences("));
+  assert.ok(source.indexOf(".setName(copy.repository)") > source.indexOf("this.renderDiagnostics("));
   assert.match(source, /deploymentManaged/);
   assert.doesNotMatch(source, /\/v1\/cloudflare\/provision\//);
   assert.doesNotMatch(source, /\.setName\(copy\.serviceUrl\)/);
@@ -250,6 +251,7 @@ test("traverses linked notes only through the configured depth and ignores exter
   const obsidian = {
     Plugin: class { constructor(app) { this.app = app; } },
     Notice: class {},
+    Modal: class {},
     PluginSettingTab: class {},
     Setting: class {},
     requestUrl: async () => ({ status: 200, json: {} }),

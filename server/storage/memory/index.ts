@@ -72,8 +72,12 @@ export class MemoryStorage implements PublishStorage {
     const sites = await this.listSites(accountId);
     return { bytes: sites.reduce((total, site) => total + site.byteSize, 0), siteCount: sites.length };
   }
-  async deleteSite(accountId: string, siteId: string): Promise<boolean> {
-    const deleted = this.sites.delete(this.siteKey(accountId, siteId));
+  async deleteSite(accountId: string, siteId: string, expectedRevision?: number) {
+    const key = this.siteKey(accountId, siteId);
+    const stored = this.sites.get(key);
+    if (!stored) return "missing";
+    if (expectedRevision !== undefined && stored.site.currentRevision !== expectedRevision) return "changed";
+    this.sites.delete(key);
     for (const [uploadId, upload] of this.uploads) {
       if (upload.accountId !== accountId || upload.siteId !== siteId) continue;
       this.uploads.delete(uploadId);
@@ -81,11 +85,15 @@ export class MemoryStorage implements PublishStorage {
       this.uploadObjects.delete(uploadId);
       this.uploadChunks.delete(uploadId);
     }
-    return deleted;
+    return "deleted";
   }
 
   async findUpload(accountId: string, idempotencyKey: string): Promise<UploadRecord | undefined> { const id = this.uploadByKey.get(this.uploadKey(accountId, idempotencyKey)); const upload = id ? this.uploads.get(id) : undefined; return upload ? cloneUpload(upload) : undefined; }
-  async createUpload(upload: UploadRecord): Promise<void> { this.uploads.set(upload.uploadId, cloneUpload(upload)); this.uploadByKey.set(this.uploadKey(upload.accountId, upload.idempotencyKey), upload.uploadId); }
+  async createUpload(upload: UploadRecord): Promise<void> {
+    if (upload.revision > 1 && !this.sites.has(this.siteKey(upload.accountId, upload.siteId))) throw new ServiceError(404, "NOT_FOUND", "Site not found");
+    this.uploads.set(upload.uploadId, cloneUpload(upload));
+    this.uploadByKey.set(this.uploadKey(upload.accountId, upload.idempotencyKey), upload.uploadId);
+  }
   async getUpload(uploadId: string): Promise<UploadRecord | undefined> { const upload = this.uploads.get(uploadId); return upload ? cloneUpload(upload) : undefined; }
   async putUploadChunk(input: { upload: UploadRecord; object: Omit<UploadObjectRecord, "uploadId" | "objectId" | "byteSize">; chunkIndex: number; byteLength: number; bytes: Uint8Array }): Promise<{ object: UploadObjectRecord; chunk: UploadChunkRecord; receivedChunks: number }> {
     const objects = this.uploadObjects.get(input.upload.uploadId) || new Map<string, UploadObjectRecord>();
@@ -118,6 +126,7 @@ export class MemoryStorage implements PublishStorage {
     if (upload.result) { const existing = this.sites.get(this.siteKey(upload.accountId, upload.siteId)); if (existing) return { ...existing.site }; }
     const siteKey = this.siteKey(upload.accountId, upload.siteId);
     const previous = this.sites.get(siteKey);
+    if (upload.revision > 1 && previous?.site.currentRevision !== upload.revision - 1) throw new ServiceError(409, "CONFLICT", "Site changed after this upload started");
     const site: SiteRecord = previous
       ? { ...previous.site, title: upload.title, sourcePath: upload.sourcePath, currentRevision: upload.revision, byteSize: input.byteSize, objectCount: input.objectCount, updatedAt: input.now }
       : { siteId: upload.siteId, accountId: upload.accountId, title: upload.title, sourcePath: upload.sourcePath, currentRevision: upload.revision, byteSize: input.byteSize, objectCount: input.objectCount, createdAt: input.now, updatedAt: input.now };
@@ -126,6 +135,10 @@ export class MemoryStorage implements PublishStorage {
       const chunks = await this.listUploadChunks(uploadId, object.objectId);
       objects.set(object.path, { object: { ...object, siteId: upload.siteId, revision: upload.revision }, chunks: chunks.map((chunk) => chunk.bytes.slice()) });
     }
+    if (this.uploads.get(uploadId) !== upload) throw new ServiceError(404, "NOT_FOUND", "Upload not found");
+    const current = this.sites.get(siteKey);
+    if (current && upload.result) return { ...current.site };
+    if (upload.status !== "open" || current !== previous) throw new ServiceError(409, "CONFLICT", "Site changed after this upload started");
     this.sites.set(siteKey, { site, objects });
     upload.status = "committed";
     upload.result = { siteId: site.siteId, revision: site.currentRevision, uploadedPaths: [...objects.keys()].sort() };

@@ -1,5 +1,6 @@
 import { viewerPath } from "../../src/shared/paths.ts";
 import { ServiceError, asServiceError, jsonError } from "../core/errors.ts";
+import { SITE_MANAGEMENT_SCOPE } from "../core/models.ts";
 import type { AuthContext, PublishService } from "../core/service.ts";
 import { escapeHtml, formField, page, recoveryPage } from "../console/pages.ts";
 
@@ -14,7 +15,7 @@ const JSON_HEADERS = { "content-type": "application/json; charset=utf-8", "cache
 export async function routeRequest(context: WorkerContext): Promise<Response> {
   const { request, service } = context;
   const url = new URL(request.url);
-  if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: { "access-control-allow-origin": "*", "access-control-allow-headers": "authorization,content-type", "access-control-allow-methods": "GET,POST,DELETE,OPTIONS" } });
+  if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: { "access-control-allow-origin": "*", "access-control-allow-headers": "authorization,content-type,if-match", "access-control-allow-methods": "GET,POST,DELETE,OPTIONS" } });
 
   try {
     if (request.method === "GET" && url.pathname === "/healthz") return json({
@@ -105,13 +106,32 @@ async function apiRequest(context: WorkerContext): Promise<Response> {
   const sessionRoutes = url.pathname === "/v1/tokens" || url.pathname === "/v1/usage" || url.pathname === "/v1/sites" || /^\/v1\/tokens\/[^/]+\/revoke$/.test(url.pathname) || (request.method === "DELETE" && /^\/v1\/sites\/[^/]+$/.test(url.pathname));
   const session = sessionRoutes ? await requireSession(context) : undefined;
   if (session && request.method === "GET" && url.pathname === "/v1/tokens") return json({ tokens: await service.listTokens(session) });
-  if (session && request.method === "POST" && url.pathname === "/v1/tokens") { const input = await readJson(request); return json(await service.createToken(session.account.id, String(input.name || "Obsidian plugin"), input.expiresAt)); }
+  if (session && request.method === "POST" && url.pathname === "/v1/tokens") {
+    const input = await readJson(request);
+    const scope = input.manageSites === true ? SITE_MANAGEMENT_SCOPE : undefined;
+    return json(await service.createToken(session.account.id, String(input.name || "Obsidian plugin"), input.expiresAt, scope));
+  }
   if (session && request.method === "POST" && /^\/v1\/tokens\/[^/]+\/revoke$/.test(url.pathname)) { await service.revokeToken(session, decodeURIComponent(url.pathname.split("/")[3])); return json({ ok: true }); }
   if (session && request.method === "GET" && url.pathname === "/v1/usage") return json(await usagePayload(service, session.account.id));
   if (session && request.method === "GET" && url.pathname === "/v1/sites") return json({ sites: await service.listSites(session.account.id) });
   if (session && request.method === "DELETE" && /^\/v1\/sites\/[^/]+$/.test(url.pathname)) { await service.deleteSite(session, decodeURIComponent(url.pathname.split("/")[3])); return json({ ok: true }); }
 
-  const token = await service.authenticatePublishToken(parseBearer(request.headers.get("authorization")));
+  const bearer = parseBearer(request.headers.get("authorization"));
+  if (request.method === "GET" && url.pathname === "/v1/published-notes") {
+    const token = await service.authenticatePublishToken(bearer, SITE_MANAGEMENT_SCOPE);
+    const sites = await service.listSites(token.account.id);
+    return json({ sites: sites.map(({ siteId, title, sourcePath, currentRevision, updatedAt }) => ({ siteId, title, sourcePath, revision: currentRevision, updatedAt })) });
+  }
+  const unpublishMatch = /^\/v1\/published-notes\/([A-Za-z0-9_-]+)$/.exec(url.pathname);
+  if (request.method === "DELETE" && unpublishMatch) {
+    const token = await service.authenticatePublishToken(bearer, SITE_MANAGEMENT_SCOPE);
+    const revision = Number(/^"([1-9]\d*)"$/.exec(request.headers.get("if-match") || "")?.[1]);
+    if (!Number.isSafeInteger(revision)) throw new ServiceError(400, "BAD_REQUEST", "A valid site revision is required");
+    await service.deleteSite(token, unpublishMatch[1], revision);
+    return json({ ok: true });
+  }
+
+  const token = await service.authenticatePublishToken(bearer);
   if (request.method === "POST" && url.pathname === "/v1/sites/uploads") return json(await service.startUpload(token, await readJson(request)));
   const chunkMatch = /^\/v1\/uploads\/([^/]+)\/chunks$/.exec(url.pathname);
   if (request.method === "POST" && chunkMatch) return json(await service.uploadChunk(token, { ...(await readJson(request)), uploadId: decodeURIComponent(chunkMatch[1]) }));
