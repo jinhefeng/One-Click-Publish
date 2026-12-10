@@ -128,10 +128,11 @@
 - Evidence: `scripts/package-plugin.mjs`, `npm run update:plugin`, `npm run check:plugin`, `LICENSE`, `manifest.json`, `main.js`
 
 #### T5.3 — GitHub Release 与社区目录交付
-- Status: 进行中；0.3.1 已推送并创建匹配 Release，社区目录仍需按 `one-click-publish` 作为新条目提交
+- Status: 0.4.6 已发布。Obsidian 社区插件详情和本地安装均已核对为 0.4.6。
 - Objective: 让每个版本以准确的 manifest 版本生成 GitHub Release，并满足 Obsidian Community 根目录校验
 - Acceptance: 根目录有 manifest、README、LICENSE；Release tag 与 `plugin/manifest.json` 版本一致；Release 仅包含 `main.js`、`manifest.json` 和可选 `styles.css`；main push/tag workflow 在镜像漂移时失败
 - Evidence: `.github/workflows/plugin-release.yml`, `package-lock.json`, `README.md`, `README.zh-CN.md`, `CONTRIBUTING.md`, `CONTRIBUTING.zh-CN.md`, `LICENSE`; workflow 已接入 locked install 与 release asset provenance attestation；官方规则以 `https://docs.obsidian.md/plugins/releasing/submit-plugin` 为准
+- 0.4.6 的正式发布资产已验证文件一致性与构建来源。已在 Issue #2 回复发布与使用方式。[GitHub Release 0.4.6](https://github.com/jinhefeng/One-Click-Publish/releases/tag/0.4.6) · [自动发布记录](https://github.com/jinhefeng/One-Click-Publish/actions/runs/48579313192) · [Issue #2 回复](https://github.com/jinhefeng/One-Click-Publish/issues/2#issuecomment-7591073045)
 
 ### T6 — 零星项目 / Miscellaneous
 - Status: 未开始
