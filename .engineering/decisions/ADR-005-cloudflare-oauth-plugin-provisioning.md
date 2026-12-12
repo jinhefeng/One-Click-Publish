@@ -18,6 +18,13 @@ OAuth access token 只在部署期间保存在插件内存，不写入 Vault、�
 
 ## Consequences
 
+### 0.4.8 Worker name at first deployment
+
+- [Issue #3 clarification](https://github.com/jinhefeng/One-Click-Publish/issues/3#issuecomment-7632328926) asks for a preferred `workers.dev` hostname before the first deployment. The plugin accepts one lowercase DNS label of up to 63 characters, with a letter or digit at both ends. A blank field keeps the existing `publish-note` allocation strategy. The final origin combines the deployed Worker name with the subdomain returned by Cloudflare. [Cloudflare `workers.dev` documentation](https://developers.cloudflare.com/workers/configuration/routing/workers-dev/)
+- Cloudflare's create operation reserves the name before script upload. If a name is taken, this attempt stops. Confirmed failures clean up resources created in that attempt, using the Worker UUID if one was returned. An uncertain write leaves its resources for inspection. [Create Worker](https://developers.cloudflare.com/api/workers/methods/create/)
+- Worker and D1 names are allocated independently. A product tag identifies new Workers for discovery. Reconnection checks the `DB` binding against the D1 UUID and recognizes legacy D1 schemas. When the Worker and D1 names differ, `one_click_publish_deployment` records the Worker name in D1 so that the original hostname can be restored if the Worker is missing. If the binding or pairing is ambiguous, provisioning stops before replacing resources. [Worker settings API](https://developers.cloudflare.com/api/workers/legacy/scripts/script-and-version-settings/methods/get/)
+- A future rename requires a decision about retaining the original `workers.dev` hostname. A rename changes the hostname component even when the Worker UUID and D1 binding survive. Preserving existing links requires keeping the old hostname routable and verifying old `/s/{siteId}` paths, assets and linked pages. A custom domain can keep its public hostname if the Cloudflare binding and HTTPS are verified, while previously issued `workers.dev` links still require their original route. Worker rename, redirects and domain migration are outside the confirmed deployment scope. [Cloudflare Worker identity](https://developers.cloudflare.com/changelog/post/2025-09-03-new-workers-api/) · [Custom Domains](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/)
+
 ### 0.2.8 transport and connection lifecycle
 
 - All deployment requests use Obsidian `requestUrl`; Worker multipart is encoded as UTF-8 `ArrayBuffer`, with explicit boundary and module MIME type. Cloudflare failures retain safe stage/method/route/status/code metadata; neither raw request/response bodies nor provider messages are logged.

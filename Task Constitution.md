@@ -108,6 +108,7 @@
 - Objective: 让 Obsidian 桌面插件通过公开 OAuth + PKCE 直接创建 Worker/D1、上传内嵌 artifact、初始化目标 Worker 和保存 Token；个人路径不请求或创建 R2
 - Acceptance: 桌面端完成 loopback callback、资源创建、migration、一次性初始化、secret 删除和 OAuth revoke；移动端禁用部署但可使用同步后的 Worker；失败不覆盖既有可用配置；不请求 provisioning control plane
 - Evidence: `plugin/main.js` 的 `provisionPersonalCloudflare`/`runDirectCloudflareDeployment`、`scripts/build-plugin.mjs`、`tests/plugin-cloudflare.test.ts`; 0.2.21 检查 D1 表结构并复用历史 One-Click Publish 数据库与 Worker，通过 reconnect 为原账户签发新 Token；Worker 或 D1 缺失时仅补建缺失资源
+- Issue #3（0.4.8）支持首次部署前选填 Worker 名称。重连沿用原地址并核对 D1 绑定。用户实测反馈见[集成检查表](.engineering/integration-checklist.md)。部署后改名的边界见 C-008 和 [ADR-005](.engineering/decisions/ADR-005-cloudflare-oauth-plugin-provisioning.md#048-worker-name-at-first-deployment)。
 
 ### T5 — 集成验证与 MVP 交付
 - Status: 进行中

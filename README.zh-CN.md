@@ -34,13 +34,15 @@
 ## 快速开始
 
 1. 在 Obsidian 桌面版打开**设置 → 社区插件 → One-Click Publish**。
-2. 点击**部署到我的 Cloudflare**，完成一次 Cloudflare 授权。
+2. 可选填 **Worker 名称**，然后点击**部署到我的 Cloudflare**，完成一次授权。
 3. 打开要发布的 Markdown 笔记。
 4. 可选：在**自定义域名**设置中填写同一 Cloudflare 账户内的根域名或子域名，然后点击**绑定域名**。
 5. 从命令面板或笔记右键菜单选择 **One-Click Publish**。
 6. 打开自动复制的链接，或在笔记 frontmatter 中查看链接。
 
 首次部署会在你的 Cloudflare 账户中创建私有 Worker 和 D1 数据库。部署完成后，插件只在 Vault 中保存 Worker 地址和受限的 Publish Token；Cloudflare access token 只在内存中使用，完成部署后会撤销。
+
+首次部署时，填入 `notes` 可使用 `https://notes.<账户子域名>.workers.dev`。名称支持 1–63 个小写英文字母、数字或连字符，首尾须为字母或数字。留空时优先使用 `publish-note`。如果所选名称已被占用，请换一个名称。重新连接和更新会沿用已有 Worker 地址。
 
 部署完成后，如果要在其他设备使用，请在同步 Vault 时同时同步本插件设置。只同步笔记不会同步发布连接。
 

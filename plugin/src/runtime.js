@@ -150,6 +150,8 @@ const CLOUDFLARE_DOMAIN_OAUTH_SCOPE = "account-settings.read workers-scripts.wri
 const CLOUDFLARE_OAUTH_TIMEOUT_MS = 5 * 60 * 1000;
 const CLOUDFLARE_BOOTSTRAP_TIMEOUT_MS = 5 * 60 * 1000;
 const CLOUDFLARE_RESOURCE_PREFIX = "publish-note";
+const PERSONAL_WORKER_TAG = "one-click-publish";
+const PERSONAL_WORKER_NAME_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 
 const DEFAULT_UPLOAD_CHUNK_BYTES = 1_000_000;
 const DEFAULT_UPLOAD_CHUNK_CHARACTERS = DEFAULT_UPLOAD_CHUNK_BYTES;
@@ -303,6 +305,7 @@ function deploymentRoute(url) {
   if (path === "/healthz" || path === "/__internal/provision/initialize" || path === "/__internal/provision/reconnect") return path;
   return path.replace(/\/accounts\/[^/]+/, "/accounts/:account")
     .replace(/\/scripts\/[^/]+/, "/scripts/:worker")
+    .replace(/\/workers\/workers\/[^/]+/, "/workers/workers/:worker")
     .replace(/\/database\/[^/]+/, "/database/:database");
 }
 
@@ -312,6 +315,7 @@ function serviceRoute(value) {
   return path
     .replace(/\/accounts\/[^/]+/, "/accounts/:account")
     .replace(/\/scripts\/[^/]+/, "/scripts/:worker")
+    .replace(/\/workers\/workers\/[^/]+/, "/workers/workers/:worker")
     .replace(/\/database\/[^/]+/, "/database/:database")
     .replace(/\/v1\/published-notes\/[^/]+$/, "/v1/published-notes/:site")
     .replace(/\/v1\/uploads\/[^/]+\/chunks$/, "/v1/uploads/:upload/chunks")
@@ -487,7 +491,7 @@ function d1QueryItems(value) {
 
 function d1QuerySucceeded(value) {
   const queries = Array.isArray(value) ? value : [value];
-  return queries.length > 0 && queries.every((query) => query?.success !== false);
+  return queries.length > 0 && queries.every((query) => query?.success === true);
 }
 
 async function inspectHistoricalPersonalD1(cf, accountId, database) {
@@ -499,26 +503,82 @@ async function inspectHistoricalPersonalD1(cf, accountId, database) {
   };
   const tableRows = await runQuery("SELECT name FROM sqlite_master WHERE type='table'");
   const tables = new Set(tableRows.map((row) => String(row.name || "").toLowerCase()).filter(Boolean));
-  if (!PERSONAL_D1_REQUIRED_TABLES.every((name) => tables.has(name))) return { database, historical: false, columns: {} };
+  const workerName = tables.has("one_click_publish_deployment")
+    ? (await runQuery("SELECT worker_name FROM one_click_publish_deployment WHERE id = 1"))[0]?.worker_name
+    : "";
+  if (workerName && !PERSONAL_WORKER_NAME_PATTERN.test(workerName)) throw personalResourceMismatch();
+  if (!workerName && !PERSONAL_D1_REQUIRED_TABLES.every((name) => tables.has(name))) return undefined;
   const columns = {};
   for (const table of ["object_chunks", "upload_chunks"]) {
     columns[table] = new Set((await runQuery(`PRAGMA table_info(${table})`)).map((row) => String(row.name || "").toLowerCase()).filter(Boolean));
   }
-  return { database, historical: true, columns };
+  const initialized = tables.has("bootstrap_state") && Boolean((await runQuery("SELECT consumed_at FROM bootstrap_state WHERE id = 1"))[0]?.consumed_at);
+  return { database, workerName, initialized, columns };
 }
 
-async function findHistoricalPersonalD1(cf, accountId, databases, workerNames) {
-  const candidates = databases.filter((database) => PERSONAL_D1_NAME_PATTERN.test(database.name) && database.id);
-  const recognized = [];
-  for (const database of candidates) {
+function personalResourceMismatch() {
+  return new CloudflareProvisioningError("PERSONAL_RESOURCES_UNVERIFIED", "Could not verify the existing One-Click Publish Worker and D1 binding", { stage: "resources" });
+}
+
+async function findHistoricalPersonalResources(cf, accountId, databases, workers, savedWorkerName) {
+  const accountPath = `/accounts/${encodeURIComponent(accountId)}`;
+  const historicalDatabases = [];
+  for (const database of databases.filter((record) => PERSONAL_D1_NAME_PATTERN.test(record.name))) {
     const inspected = await inspectHistoricalPersonalD1(cf, accountId, database);
-    if (inspected.historical) recognized.push(inspected);
+    if (inspected) historicalDatabases.push(inspected);
   }
-  if (recognized.length === 0) return undefined;
-  if (recognized.length === 1) return recognized[0];
-  const matchingWorkers = recognized.filter((value) => workerNames.includes(value.database.name));
-  if (matchingWorkers.length === 1) return matchingWorkers[0];
-  throw new CloudflareProvisioningError("MULTIPLE_HISTORICAL_DATABASES", "More than one historical One-Click Publish database was found; deployment was stopped to protect existing content", { stage: "resources" });
+  const workerNamesInD1 = new Set(historicalDatabases.map((record) => record.workerName || record.database.name));
+  const potentialWorkers = workers.filter(({ name, tags }) => name === savedWorkerName
+    || workerNamesInD1.has(name) || PERSONAL_D1_NAME_PATTERN.test(name) || tags.includes(PERSONAL_WORKER_TAG));
+  const personalWorkers = [];
+  for (const worker of potentialWorkers) {
+    const settingsPath = `${accountPath}/workers/scripts/${encodeURIComponent(worker.name)}/settings`;
+    let config;
+    try { config = await cf(settingsPath); } catch (error) {
+      // A Worker reserved by another deployment may not have a script yet.
+      if (error.httpStatus === 404) continue;
+      throw error;
+    }
+    const bindings = Array.isArray(config?.bindings) ? config.bindings : [];
+    const binding = bindings.find(({ name, type }) => name === "DB" && type === "d1");
+    const databaseId = String(binding?.database_id || binding?.id || "");
+    const version = bindings.find(({ name, type }) => name === "PUBLISH_NOTE_VERSION" && type === "plain_text");
+    const publicUrl = bindings.find(({ name, type }) => name === "PUBLIC_BASE_URL" && type === "plain_text");
+    const historicalDatabase = historicalDatabases.find((record) => record.database.id === databaseId);
+    const legacyOrigin = workerNameFromServiceUrl(publicUrl?.text) === worker.name;
+    if (databaseId && (version || worker.tags.includes(PERSONAL_WORKER_TAG) || legacyOrigin && historicalDatabase)) {
+      personalWorkers.push({ ...worker, databaseId, historicalDatabase });
+    }
+  }
+  const eligibleWorkers = savedWorkerName ? personalWorkers.filter(({ name }) => name === savedWorkerName) : personalWorkers;
+  const pairedWorkers = eligibleWorkers.filter((worker) => worker.historicalDatabase);
+  const candidates = pairedWorkers.length ? pairedWorkers : eligibleWorkers;
+  if (candidates.length > 1) throw personalResourceMismatch();
+  const [worker] = candidates;
+  if (!worker) {
+    const eligibleDatabases = savedWorkerName
+      ? historicalDatabases.filter((record) => (record.workerName || record.database.name) === savedWorkerName)
+      : historicalDatabases;
+    if (eligibleDatabases.length > 1 || (savedWorkerName && eligibleDatabases.length === 0)) throw personalResourceMismatch();
+    const [database] = eligibleDatabases;
+    if (database && personalWorkers.some((value) => value.historicalDatabase === database)) throw personalResourceMismatch();
+    return { database };
+  }
+  if (worker.historicalDatabase) {
+    const { workerName } = worker.historicalDatabase;
+    if (workerName && workerName !== worker.name) throw personalResourceMismatch();
+    return { worker, database: worker.historicalDatabase };
+  }
+  // Only repair a missing binding target. A D1 present with an unrecognized
+  // schema, or another potential publishing database, needs manual review.
+  if (databases.some((database) => database.id === worker.databaseId) || historicalDatabases.length) throw personalResourceMismatch();
+  try {
+    await cf(`${accountPath}/d1/database/${encodeURIComponent(worker.databaseId)}`);
+  } catch (error) {
+    if (error.httpStatus === 404) return { worker };
+    throw error;
+  }
+  throw personalResourceMismatch();
 }
 
 function migrationStatementsForDatabase(sql, schema) {
@@ -530,31 +590,23 @@ function migrationStatementsForDatabase(sql, schema) {
   });
 }
 
-function choosePersonalCloudflareNames(accountId, d1Names, workerNames) {
+function choosePersonalCloudflareName(accountId, occupiedNames) {
   const accountSuffix = String(accountId || "account").replace(/[^A-Za-z0-9-]/g, "").slice(0, 8).replace(/^-+|-+$/g, "").toLowerCase() || "account";
-  const chooseName = (occupiedNames) => {
-    const occupied = new Set(occupiedNames);
-    for (let index = 0; index < 100; index += 1) {
-      const suffix = index === 0 ? "" : `-${accountSuffix}${index === 1 ? "" : `-${index}`}`;
-      const name = `${CLOUDFLARE_RESOURCE_PREFIX}${suffix}`;
-      if (!occupied.has(name)) return name;
-    }
-    throw new CloudflareProvisioningError("RESOURCE_NAME_UNAVAILABLE", "Could not find an available Cloudflare resource name");
-  };
-  // Worker and D1 use separate Cloudflare namespaces. Keep the public Worker
-  // hostname stable even when an unrelated D1 database already uses the base
-  // name; only a conflicting Worker should change the hostname.
-  const worker = chooseName(workerNames);
-  const d1 = chooseName(d1Names);
-  return { worker, d1 };
+  const occupied = new Set(occupiedNames);
+  for (let index = 0; index < 100; index += 1) {
+    const suffix = index === 0 ? "" : `-${accountSuffix}${index === 1 ? "" : `-${index}`}`;
+    const name = `${CLOUDFLARE_RESOURCE_PREFIX}${suffix}`;
+    if (!occupied.has(name)) return name;
+  }
+  throw new CloudflareProvisioningError("RESOURCE_NAME_UNAVAILABLE", "Could not find an available Cloudflare resource name", { stage: "resources" });
 }
 
-function chooseHistoricalPersonalWorker(historicalD1, workerNames) {
-  const historicalName = historicalD1?.database.name;
-  if (historicalName && workerNames.includes(historicalName)) return { name: historicalName, exact: true };
-  const candidates = workerNames.filter((name) => PERSONAL_D1_NAME_PATTERN.test(name));
-  if (candidates.length === 1) return { name: candidates[0], exact: false };
-  return undefined;
+function requestedPersonalWorkerName(value) {
+  const name = String(value ?? "").trim();
+  if (name && !PERSONAL_WORKER_NAME_PATTERN.test(name)) {
+    throw new CloudflareProvisioningError("INVALID_WORKER_NAME", "Invalid workers.dev Worker name", { stage: "resources" });
+  }
+  return name;
 }
 
 async function initializePersonalWorker(serviceUrl, ownerKey, bootstrapSecret, expiresAt, signature, options = {}) {
@@ -571,6 +623,7 @@ async function initializePersonalWorker(serviceUrl, ownerKey, bootstrapSecret, e
 }
 
 async function provisionPersonalCloudflare(accessToken, onStatus = () => {}, options = {}) {
+  const requestedName = requestedPersonalWorkerName(options.workerName);
   if (EMBEDDED_TARGET_ARTIFACT_HASH.startsWith("__PUBLISH_NOTE_")) throw new CloudflareProvisioningError("WORKER_ARTIFACT_MISSING", "The self-deployment Worker artifact version is not included in this plugin build");
   if (EMBEDDED_TARGET_WORKER_MODULE.startsWith("__PUBLISH_NOTE_")) throw new CloudflareProvisioningError("WORKER_ARTIFACT_MISSING", "The self-deployment Worker artifact is not included in this plugin build");
   if (EMBEDDED_TARGET_MIGRATION_SQL.startsWith("__PUBLISH_NOTE_")) throw new CloudflareProvisioningError("MIGRATION_ARTIFACT_MISSING", "The self-deployment migration is not included in this plugin build");
@@ -586,49 +639,77 @@ async function provisionPersonalCloudflare(accessToken, onStatus = () => {}, opt
   if (accounts.length > 1) throw new CloudflareProvisioningError("MULTIPLE_ACCOUNTS", "Authorize exactly one Cloudflare account for personal deployment");
   const accountId = String(accounts[0].id || "");
   if (!accountId) throw new CloudflareProvisioningError("NO_ACCOUNT_ACCESS", "Cloudflare did not return an account for this authorization");
+  const accountPath = `/accounts/${encodeURIComponent(accountId)}`;
+  const savedWorkerName = workerNameFromServiceUrl(options.existingWorkerUrl);
   step("resources");
-  const [d1Databases, workerNames] = await Promise.all([
-    cf(`/accounts/${encodeURIComponent(accountId)}/d1/database`),
-    cf(`/accounts/${encodeURIComponent(accountId)}/workers/scripts`),
+  const [d1Databases, workerScripts] = await Promise.all([
+    cf(`${accountPath}/d1/database`),
+    cf(`${accountPath}/workers/scripts`),
   ]);
   const databaseRecords = (d1Databases || [])
     .map((value) => ({ id: String(value.uuid || value.database_id || value.id || ""), name: String(value.name || "") }))
     .filter((value) => value.id && value.name);
-  const availableWorkerNames = (workerNames || []).map((value) => String(value.id || value.name || value)).filter(Boolean);
-  const historicalD1 = await findHistoricalPersonalD1(cf, accountId, databaseRecords, availableWorkerNames);
-  const historicalWorker = chooseHistoricalPersonalWorker(historicalD1, availableWorkerNames);
-  const generatedNames = choosePersonalCloudflareNames(accountId, databaseRecords.map((value) => value.name), availableWorkerNames);
+  const workers = (workerScripts || [])
+    .map((value) => ({ name: String(value.id || value.name || value), tags: Array.isArray(value.tags) ? value.tags : [] }))
+    .filter(({ name }) => name);
+  const occupiedWorkerNames = workers.map(({ name }) => name);
+  const { worker: historicalWorker, database: historicalD1 } = await findHistoricalPersonalResources(cf, accountId, databaseRecords, workers, savedWorkerName);
   const workerName = historicalWorker?.name
-    || (historicalD1 && !availableWorkerNames.includes(historicalD1.database.name) ? historicalD1.database.name : generatedNames.worker);
-  const d1Name = historicalD1?.database.name
-    || (historicalWorker && !databaseRecords.some((database) => database.name === historicalWorker.name) ? historicalWorker.name : generatedNames.d1);
-  const names = { worker: workerName, d1: d1Name };
-  const reusingWorker = Boolean(historicalWorker);
+    || historicalD1?.workerName || historicalD1?.database.name || requestedName
+    || choosePersonalCloudflareName(accountId, occupiedWorkerNames);
+  if (!historicalWorker && occupiedWorkerNames.includes(workerName)) {
+    if (historicalD1) throw personalResourceMismatch();
+    throw new CloudflareProvisioningError("WORKER_NAME_TAKEN", "This Worker name is already in use", { stage });
+  }
+  const d1Name = historicalD1?.database.name || choosePersonalCloudflareName(accountId, databaseRecords.map(({ name }) => name));
+  const scriptPath = `${accountPath}/workers/scripts/${encodeURIComponent(workerName)}`;
+  const subdomainPath = `${accountPath}/workers/subdomain`;
   let createdD1;
-  let databaseId = "";
-  let createdWorker = false;
+  let createdWorkerId;
   try {
+    let subdomain;
+    if (savedWorkerName) {
+      subdomain = await cf(subdomainPath);
+      if (`https://${workerName}.${subdomain?.subdomain}.workers.dev` !== options.existingWorkerUrl) throw personalResourceMismatch();
+    }
     step("database");
-    if (historicalD1) {
-      databaseId = historicalD1.database.id;
-    } else {
-      const database = await cf(`/accounts/${encodeURIComponent(accountId)}/d1/database`, { method: "POST", body: JSON.stringify({ name: names.d1 }) });
-      createdD1 = databaseId = String(database?.uuid || database?.database_id || database?.id || "");
+    if (!historicalD1) {
+      const database = await cf(`${accountPath}/d1/database`, { method: "POST", body: JSON.stringify({ name: d1Name }) });
+      createdD1 = String(database?.uuid || database?.database_id || database?.id || "");
       if (!createdD1) throw new CloudflareProvisioningError("INVALID_RESPONSE", "Database result is incomplete", { stage, outcomeUnknown: true });
     }
-    step("subdomain");
-    let subdomain;
-    try { subdomain = await cf(`/accounts/${encodeURIComponent(accountId)}/workers/subdomain`); } catch (error) {
-      if (!(error instanceof CloudflareProvisioningError) || !error.code.endsWith("_404")) throw error;
+    const databaseId = historicalD1?.database.id || createdD1;
+    const queryPath = `${accountPath}/d1/database/${encodeURIComponent(databaseId)}/query`;
+    const query = async (sql, params = []) => {
+      const results = await cf(queryPath, { method: "POST", body: JSON.stringify({ sql, params }) });
+      if (!d1QuerySucceeded(results)) {
+        throw new CloudflareProvisioningError("MIGRATION_FAILED", "Database preparation failed", { stage });
+      }
+      return d1QueryItems(results);
+    };
+    // Keep the original public name recoverable even if only D1 survives.
+    if (workerName !== d1Name && !historicalD1?.workerName) {
+      await query("CREATE TABLE IF NOT EXISTS one_click_publish_deployment (id INTEGER PRIMARY KEY CHECK (id = 1), worker_name TEXT NOT NULL)");
+      const [identity] = await query(`INSERT INTO one_click_publish_deployment (id, worker_name) VALUES (1, ?1)
+        ON CONFLICT(id) DO UPDATE SET worker_name = excluded.worker_name WHERE worker_name = excluded.worker_name RETURNING worker_name`, [workerName]);
+      if (identity?.worker_name !== workerName) throw personalResourceMismatch();
     }
-    if (!subdomain?.subdomain) subdomain = await cf(`/accounts/${encodeURIComponent(accountId)}/workers/subdomain`, { method: "PUT", body: JSON.stringify({ subdomain: `${CLOUDFLARE_RESOURCE_PREFIX}-${accountId.slice(0, 8).toLowerCase()}` }) });
+    step("subdomain");
+    if (!subdomain) {
+      try { subdomain = await cf(subdomainPath); } catch (error) {
+        if (error.httpStatus !== 404) throw error;
+      }
+    }
+    if (!subdomain?.subdomain) subdomain = await cf(subdomainPath, { method: "PUT", body: JSON.stringify({ subdomain: `${CLOUDFLARE_RESOURCE_PREFIX}-${accountId.slice(0, 8).toLowerCase()}` }) });
     if (!subdomain?.subdomain) throw new CloudflareProvisioningError("WORKERS_SUBDOMAIN_FAILED", "Cloudflare workers.dev subdomain is unavailable");
-    const serviceUrl = `https://${names.worker}.${subdomain.subdomain}.workers.dev`;
+    const serviceUrl = `https://${workerName}.${subdomain.subdomain}.workers.dev`;
     const bootstrapSecret = randomUrlSecret(32);
     const ownerKey = randomUrlSecret(18);
+    const tags = [...new Set([...(historicalWorker?.tags || []), PERSONAL_WORKER_TAG])];
     const metadata = {
       main_module: "index.js",
       compatibility_date: "2026-09-15",
+      tags,
       bindings: [
         { name: "DB", type: "d1", id: databaseId },
         { name: "BOOTSTRAP_SECRET", type: "secret_text", text: bootstrapSecret },
@@ -637,19 +718,25 @@ async function provisionPersonalCloudflare(accessToken, onStatus = () => {}, opt
       ],
     };
     step("worker_upload");
-    // Reusing a historical Worker means updating that same script in place so
-    // its URL and D1 binding survive reconnects. The upload only refreshes the
-    // one-time bootstrap secret needed to issue a new Publish Token.
-    await cf(`/accounts/${encodeURIComponent(accountId)}/workers/scripts/${encodeURIComponent(names.worker)}`, { method: "PUT", ...encodeWorkerMultipart(metadata) }, { timeoutMs: 90_000 });
-    createdWorker = !reusingWorker;
+    if (!historicalWorker) {
+      // Create by name before uploading. Script PUT alone can overwrite a
+      // Worker that appeared after the preflight list was read.
+      let worker;
+      try {
+        worker = await cf(`${accountPath}/workers/workers`, { method: "POST", body: JSON.stringify({ name: workerName, tags }) });
+      } catch (error) {
+        if (error.httpStatus !== 409) throw error;
+        throw new CloudflareProvisioningError("WORKER_NAME_TAKEN", "This Worker name is already in use", { stage, httpStatus: 409 });
+      }
+      if (!worker?.id || worker.name !== workerName) throw new CloudflareProvisioningError("INVALID_RESPONSE", "Worker result is incomplete", { stage, outcomeUnknown: true });
+      createdWorkerId = String(worker.id);
+    }
+    await cf(scriptPath, { method: "PUT", ...encodeWorkerMultipart(metadata) }, { timeoutMs: 90_000 });
     step("worker_enable");
-    const enabled = await cf(`/accounts/${encodeURIComponent(accountId)}/workers/scripts/${encodeURIComponent(names.worker)}/subdomain`, { method: "POST", body: JSON.stringify({ enabled: true, previews_enabled: false }) });
+    const enabled = await cf(`${scriptPath}/subdomain`, { method: "POST", body: JSON.stringify({ enabled: true, previews_enabled: false }) });
     if (enabled?.enabled !== true) throw new CloudflareProvisioningError("WORKERS_SUBDOMAIN_FAILED", "Worker address is not enabled", { stage });
     step("migration");
-    for (const statement of migrationStatementsForDatabase(EMBEDDED_TARGET_MIGRATION_SQL, historicalD1)) {
-      const queries = await cf(`/accounts/${encodeURIComponent(accountId)}/d1/database/${encodeURIComponent(databaseId)}/query`, { method: "POST", body: JSON.stringify({ sql: statement, params: [] }) });
-      if (!Array.isArray(queries) || queries.length === 0 || queries.some((query) => query.success !== true)) throw new CloudflareProvisioningError("MIGRATION_FAILED", "Database migration failed", { stage });
-    }
+    for (const statement of migrationStatementsForDatabase(EMBEDDED_TARGET_MIGRATION_SQL, historicalD1)) await query(statement);
     step("ready_check");
     let ready = false;
     for (let attempt = 0; attempt < 8; attempt += 1) {
@@ -669,9 +756,9 @@ async function provisionPersonalCloudflare(accessToken, onStatus = () => {}, opt
     step("initialize");
     const expiresAt = new Date(Date.now() + CLOUDFLARE_BOOTSTRAP_TIMEOUT_MS).toISOString();
     const signature = await hmacSha256Base64Url(bootstrapSecret, `${ownerKey}\n${expiresAt}`);
-    const initialized = await initializePersonalWorker(serviceUrl, ownerKey, bootstrapSecret, expiresAt, signature, { ...options, reconnect: Boolean(historicalD1), workerName: names.worker });
+    const initialized = await initializePersonalWorker(serviceUrl, ownerKey, bootstrapSecret, expiresAt, signature, { ...options, reconnect: Boolean(historicalD1?.initialized), workerName });
     step("bootstrap_cleanup");
-    await cf(`/accounts/${encodeURIComponent(accountId)}/workers/scripts/${encodeURIComponent(names.worker)}/secrets/BOOTSTRAP_SECRET`, { method: "DELETE" });
+    await cf(`${scriptPath}/secrets/BOOTSTRAP_SECRET`, { method: "DELETE" });
     return initialized;
   } catch (cause) {
     const error = cause instanceof CloudflareProvisioningError ? cause : new CloudflareProvisioningError("PROVISIONING_FAILED", "Cloudflare personal deployment failed", { stage });
@@ -679,8 +766,8 @@ async function provisionPersonalCloudflare(accessToken, onStatus = () => {}, opt
     if (error.outcomeUnknown) { error.cleanupIncomplete = true; throw error; }
     step("cleanup");
     try {
-      if (createdWorker) await cf(`/accounts/${encodeURIComponent(accountId)}/workers/scripts/${encodeURIComponent(names.worker)}`, { method: "DELETE" });
-      if (createdD1) await cf(`/accounts/${encodeURIComponent(accountId)}/d1/database/${encodeURIComponent(createdD1)}`, { method: "DELETE" });
+      if (createdWorkerId) await cf(`${accountPath}/workers/workers/${encodeURIComponent(createdWorkerId)}`, { method: "DELETE" });
+      if (createdD1) await cf(`${accountPath}/d1/database/${encodeURIComponent(createdD1)}`, { method: "DELETE" });
     } catch { error.cleanupIncomplete = true; }
     throw error;
   }
@@ -1590,6 +1677,11 @@ const COPY = {
   savedConnection: "Connection saved",
   cloudflareSetup: "Set up your Worker and D1 database on desktop. Sync the plugin settings to publish on other devices.",
   deployToCloudflare: "Deploy to my Cloudflare",
+  workerName: "Worker name",
+  workerNameDescription: "Optional for a new deployment. Enter notes to get notes.<account>.workers.dev. A reconnection uses the existing Worker address.",
+  workerNameInvalid: "Use 1–63 lowercase letters, numbers or hyphens. Start and end with a letter or number.",
+  workerNameTaken: "That Worker name is already taken in this Cloudflare account. Enter another name.",
+  personalResourcesUnverified: "Check the existing Worker and its D1 binding in the authorized Cloudflare account before retrying.",
   connectOfficialCloudflare: "Connect to official Cloudflare",
   officialCloudflareDescription: "Use the official One-Click Publish Cloudflare service. Authorize once, then publish from Obsidian.",
   deploymentStatus: "Deployment status",
@@ -1736,6 +1828,11 @@ const COPY_ZH = {
   savedConnection: "连接已保存",
   cloudflareSetup: "在桌面版部署 Worker 和 D1 数据库。同步插件设置后，可在其他设备上发布。",
   deployToCloudflare: "部署到我的 Cloudflare",
+  workerName: "Worker 名称",
+  workerNameDescription: "首次部署时可选填。填入 notes 可使用 notes.<账户子域名>.workers.dev。重新连接时沿用已有 Worker 地址。",
+  workerNameInvalid: "请输入 1–63 个小写英文字母、数字或连字符，首尾须为字母或数字。",
+  workerNameTaken: "此名称在当前 Cloudflare 账户中已被占用，请换一个名称。",
+  personalResourcesUnverified: "请在已授权的 Cloudflare 账户中核对已有 Worker 及其 D1 绑定，再重试。",
   connectOfficialCloudflare: "连接到官方 Cloudflare",
   officialCloudflareDescription: "使用官方 One-Click Publish Cloudflare 服务。授权一次后即可从 Obsidian 一键发布。",
   deploymentStatus: "部署状态",
@@ -1954,9 +2051,8 @@ function findCloudflareZoneForHostname(hostname, zones) {
 function workerNameFromServiceUrl(value) {
   try {
     const url = new URL(String(value || ""));
-    if (!url.hostname.endsWith(".workers.dev")) return "";
-    const name = url.hostname.split(".")[0];
-    return /^[a-z\d][a-z\d-]{0,62}$/i.test(name) ? name : "";
+    const [name, account, workers, dev, ...other] = url.hostname.split(".");
+    return account && workers === "workers" && dev === "dev" && !other.length && PERSONAL_WORKER_NAME_PATTERN.test(name) ? name : "";
   } catch {
     return "";
   }
@@ -2522,15 +2618,15 @@ class SharePublisherPlugin extends Plugin {
     }
   }
 
-  async deployToCloudflare() {
+  async deployToCloudflare(workerName) {
     if (this.provisioningPromise) return this.provisioningPromise;
-    this.provisioningPromise = this.runDirectCloudflareDeployment();
+    this.provisioningPromise = this.runDirectCloudflareDeployment(workerName);
     try { return await this.provisioningPromise; } finally { this.provisioningPromise = null; }
   }
 
-  async runDirectCloudflareDeployment() {
-    const copy = this.copy();
+  async runDirectCloudflareDeployment(workerNameInput) {
     await this.loadSettings();
+    const copy = this.copy();
     const hasPersonalConnection = Boolean(this.settings.selfPublishToken && this.settings.deploymentWorkerUrl);
     if (hasPersonalConnection && this.settings.cloudflareMode !== "self") {
       await this.selectCloudflareMode("self");
@@ -2540,6 +2636,14 @@ class SharePublisherPlugin extends Plugin {
       new Notice(copy.desktopDeploymentOnly);
       return false;
     }
+    let workerName = "";
+    if (!hasPersonalConnection) {
+      try { workerName = requestedPersonalWorkerName(workerNameInput); } catch {
+        new Notice(copy.workerNameInvalid);
+        return false;
+      }
+    }
+    const existingWorkerUrl = hasPersonalConnection ? canonicalWorkerUrl(this.settings) : "";
     if (CLOUDFLARE_OAUTH_CLIENT_ID.startsWith("REPLACE_WITH_")) {
       new Notice(`${copy.deploymentFailed}: ${copy.cloudflareOAuthNotConfigured}`);
       return false;
@@ -2576,7 +2680,7 @@ class SharePublisherPlugin extends Plugin {
       openExternalUrl(authorization.toString());
       const code = await callback.code;
       accessToken = await exchangeCloudflareCode(code, codeVerifier, { debugLog });
-      const result = await provisionPersonalCloudflare(accessToken, onStage, { debugLog });
+      const result = await provisionPersonalCloudflare(accessToken, onStage, { debugLog, workerName, existingWorkerUrl });
       onStage("save");
       try {
         await this.saveSettings({
@@ -3296,6 +3400,7 @@ class SharePublisherSettingTab extends PluginSettingTab {
     this.plugin = plugin;
     this.disconnectPending = false;
     this.disconnectBusy = false;
+    this.workerNameInput = "";
     this.customDomainInput = "";
     this.customDomainConfirmation = "";
   }
@@ -3349,6 +3454,16 @@ class SharePublisherSettingTab extends PluginSettingTab {
         : copy.workerUpdateRequired(settings.workerVersion, EMBEDDED_TARGET_PLUGIN_VERSION);
     }
 
+    if (desktop && !hasPersonal) {
+      new Setting(containerEl)
+        .setName(copy.workerName)
+        .setDesc(copy.workerNameDescription)
+        .addText((text) => {
+          text.setPlaceholder(CLOUDFLARE_RESOURCE_PREFIX).setValue(this.workerNameInput).setDisabled(cloudflareBusy)
+            .onChange((value) => { this.workerNameInput = value; });
+          text.inputEl.setAttribute("aria-label", copy.workerName);
+        });
+    }
     const cloudflareSetting = new Setting(containerEl)
       .setName(copy.workerConnection)
       .setDesc(status);
@@ -3356,7 +3471,10 @@ class SharePublisherSettingTab extends PluginSettingTab {
       .setButtonText(personalSelected ? copy.updateCloudflareWorker : hasPersonal ? copy.useConnection : copy.deployToCloudflare)
       .setCta()
       .setDisabled(cloudflareBusy || (!desktop && (!hasPersonal || personalSelected)))
-      .onClick(() => void this.plugin.deployToCloudflare().then(() => this.display())));
+      .onClick(() => void this.plugin.deployToCloudflare(this.workerNameInput).then((connected) => {
+        if (connected) this.workerNameInput = "";
+        this.display();
+      })));
     if (hasPersonal && !this.disconnectPending) {
       cloudflareSetting.addButton((button) => button
         .setButtonText(copy.disconnectCloudflare)
@@ -3585,6 +3703,8 @@ function deploymentFailure(error, copy) {
   else if (["MULTIPLE_ACCOUNTS", "NO_ACCOUNT_ACCESS"].includes(error.code)) reason = reasons.account;
   else if (error.code === "OAUTH_CALLBACK_UNAVAILABLE") reason = reasons.callback;
   else if (error.code === "SETTINGS_SAVE_FAILED") reason = reasons.save;
+  else if (error.code === "WORKER_NAME_TAKEN") reason = copy.workerNameTaken;
+  else if (error.code === "PERSONAL_RESOURCES_UNVERIFIED") reason = copy.personalResourcesUnverified;
   const external = [];
   if (error.providerMessage) external.push(error.providerMessage);
   if (error.httpStatus) external.push(`HTTP ${error.httpStatus}`);
@@ -3701,7 +3821,7 @@ module.exports = SharePublisherPlugin;
 module.exports.default = SharePublisherPlugin;
 module.exports.__testing = {
   CloudflareProvisioningError,
-  choosePersonalCloudflareNames,
+  choosePersonalCloudflareName,
   createLoopbackOAuthCallback,
   hmacSha256Base64Url,
   isDesktopEnvironment,

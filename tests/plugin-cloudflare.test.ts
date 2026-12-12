@@ -104,8 +104,9 @@ test("the ribbon opens published notes and the publish command remains available
   assert.equal(ribbonAttributes.get("aria-label"), "Published notes");
 });
 
-test("direct personal deployment uses PKCE, creates isolated Cloudflare resources, and revokes the OAuth token", async () => {
+test("direct personal deployment saves the chosen Worker address, uses PKCE, and revokes the OAuth token", async () => {
   const calls: string[] = [];
+  const origin = "https://notes.personal-example.workers.dev";
   let authorizationUrl = "";
   const fakeFetch = async (input: RequestInfo | URL, init: RequestInit = {}) => {
     const url = String(input);
@@ -127,15 +128,30 @@ test("direct personal deployment uses PKCE, creates isolated Cloudflare resource
     if (path.endsWith("/accounts")) return jsonResponse([{ id: "account-12345678", name: "Personal" }]);
     if (path.endsWith("/d1/database")) {
       if (method === "GET") return jsonResponse([]);
+      assert.deepEqual(JSON.parse(String(init.body)), { name: "publish-note" });
       return jsonResponse({ uuid: "d1-uuid", name: "publish-note" });
     }
     if (path.endsWith("/workers/scripts") && method === "GET") return jsonResponse([]);
+    if (path.endsWith("/workers/workers") && method === "POST") {
+      assert.deepEqual(JSON.parse(String(init.body)), { name: "notes", tags: ["one-click-publish"] });
+      return jsonResponse({ name: "notes", id: "worker-uuid" });
+    }
     if (path.endsWith("/workers/subdomain") && method === "GET") return new Response(JSON.stringify({ success: false, errors: [{ message: "not configured" }] }), { status: 404 });
     if (path.endsWith("/workers/subdomain") && method === "PUT") return jsonResponse({ subdomain: "personal-example" });
-    if (path.includes("/__internal/provision/initialize")) return new Response(JSON.stringify({ accountId: "target-account", publishToken: "pn_personal_token" }), { status: 201 });
+    if (path === "/__internal/provision/initialize") {
+      assert.equal(parsed.origin, origin);
+      return new Response(JSON.stringify({ accountId: "target-account", publishToken: "pn_personal_token" }), { status: 201 });
+    }
     if (path.endsWith("/subdomain") && method === "POST") { assert.equal(JSON.parse(String(init.body)).enabled, true); return jsonResponse({ enabled: true }); }
     if (path.endsWith("/secrets/BOOTSTRAP_SECRET") && method === "DELETE") return jsonResponse({});
-    if (path.endsWith("/query") && method === "POST") return jsonResponse([{ success: true }]);
+    if (path.endsWith("/query") && method === "POST") {
+      const { sql, params } = JSON.parse(String(init.body));
+      if (sql.startsWith("INSERT INTO one_click_publish_deployment")) {
+        assert.deepEqual(params, ["notes"]);
+        return jsonResponse([{ success: true, results: [{ worker_name: "notes" }] }]);
+      }
+      return jsonResponse([{ success: true }]);
+    }
     if (path === "/healthz") return new Response(JSON.stringify({ status: "ok", service: "publish-note", version: pluginVersion }));
     if (path.includes("/workers/scripts/") && method === "PUT") {
       const form = await new Response(init.body, { headers: init.headers }).formData();
@@ -143,6 +159,7 @@ test("direct personal deployment uses PKCE, creates isolated Cloudflare resource
       assert.equal(metadata.main_module, "index.js");
       assert.equal(metadata.bindings.find((binding: any) => binding.type === "d1").id, "d1-uuid");
       assert.equal(metadata.bindings.find((binding: any) => binding.name === "PUBLISH_NOTE_VERSION").text, pluginVersion);
+      assert.equal(metadata.bindings.find((binding: any) => binding.name === "PUBLIC_BASE_URL").text, origin);
       assert.match(await (form.get("index.js") as File).text(), /export/);
       return jsonResponse({});
     }
@@ -172,19 +189,21 @@ test("direct personal deployment uses PKCE, creates isolated Cloudflare resource
   const writes: string[] = [];
   plugin.saveData = async (data: any) => { writes.push(JSON.stringify(data)); plugin.data = data; };
 
-  const result = await plugin.runDirectCloudflareDeployment();
+  const result = await plugin.deployToCloudflare(" notes ");
   assert.equal(result, true, `${notices.join(" | ")} | calls: ${calls.join(", ")}`);
   assert.equal(new URL(authorizationUrl).searchParams.get("code_challenge_method"), "S256");
   assert.ok(new URL(authorizationUrl).searchParams.get("code_challenge"));
-  assert.equal(plugin.settings.apiBaseUrl, "https://publish-note.personal-example.workers.dev");
+  assert.equal(plugin.settings.apiBaseUrl, origin);
+  assert.equal(plugin.settings.deploymentOriginUrl, origin);
+  assert.equal(plugin.settings.deploymentWorkerName, "notes");
   assert.equal(plugin.settings.publishToken, "pn_personal_token");
   assert.equal(plugin.settings.selfPublishToken, "pn_personal_token");
   assert.equal(plugin.settings.deploymentStatus, "ready");
   assert.equal(calls.filter((call) => call === "oauth:revoke").length, 1);
   assert.ok(calls.some((call) => call.includes("POST /client/v4/accounts/account-12345678/d1/database")));
   assert.equal(calls.some((call) => call.includes("/r2/")), false);
-  assert.ok(calls.some((call) => call.includes("PUT /client/v4/accounts/account-12345678/workers/scripts/publish-note")));
-  assert.ok(calls.some((call) => call.includes("DELETE /client/v4/accounts/account-12345678/workers/scripts/publish-note/secrets/BOOTSTRAP_SECRET")));
+  assert.ok(calls.includes("PUT /client/v4/accounts/account-12345678/workers/scripts/notes"));
+  assert.ok(calls.includes("DELETE /client/v4/accounts/account-12345678/workers/scripts/notes/secrets/BOOTSTRAP_SECRET"));
   assert.equal(notices.some((notice) => notice.includes("provisioning service")), false);
   // The connection is committed once; completed, sanitized deployment logs are
   // then persisted separately without changing that usable connection.
@@ -200,11 +219,11 @@ test("direct personal deployment uses PKCE, creates isolated Cloudflare resource
   assert.ok(calls.indexOf("GET /healthz") < calls.indexOf("POST /__internal/provision/initialize"));
 });
 
-test("updates an existing personal Worker in place so new publishing limits take effect", async () => {
+test("updates a custom-named personal Worker in place and preserves its active custom domain", async () => {
   const calls: string[] = [];
   const requiredTables = [
     "accounts", "recovery_codes", "sessions", "tokens", "sites", "revisions", "objects", "object_chunks",
-    "uploads", "upload_objects", "upload_chunks", "device_authorizations", "bootstrap_state",
+    "uploads", "upload_objects", "upload_chunks", "device_authorizations", "bootstrap_state", "one_click_publish_deployment",
   ];
   const fakeFetch = async (input: RequestInfo | URL, init: RequestInit = {}) => {
     const url = String(input);
@@ -216,11 +235,14 @@ test("updates an existing personal Worker in place so new publishing limits take
     calls.push(`${method} ${path}`);
     if (path.endsWith("/accounts")) return jsonResponse([{ id: "account-12345678", name: "Personal" }]);
     if (path.endsWith("/d1/database") && method === "GET") return jsonResponse([{ uuid: "d1-uuid", name: "publish-note" }]);
-    if (path.endsWith("/workers/scripts") && method === "GET") return jsonResponse([{ id: "publish-note" }]);
+    if (path.endsWith("/workers/scripts") && method === "GET") return jsonResponse([{ id: "notes", tags: ["one-click-publish", "team-blue"] }]);
+    if (path.endsWith("/workers/scripts/notes/settings")) return jsonResponse({ bindings: [{ name: "DB", type: "d1", database_id: "d1-uuid" }] });
     if (path.endsWith("/d1/database/d1-uuid/query") && method === "POST") {
       const sql = JSON.parse(String(init.body || "{}")).sql || "";
       if (sql.includes("sqlite_master")) return jsonResponse([{ success: true, results: requiredTables.map((name) => ({ name })) }]);
       if (sql.includes("PRAGMA table_info")) return jsonResponse([{ success: true, results: [{ name: "data" }] }]);
+      if (sql.startsWith("SELECT worker_name")) return jsonResponse([{ success: true, results: [{ worker_name: "notes" }] }]);
+      if (sql.startsWith("SELECT consumed_at")) return jsonResponse([{ success: true, results: [{ consumed_at: "2026-09-15" }] }]);
       return jsonResponse([{ success: true }]);
     }
     if (path.endsWith("/workers/subdomain") && method === "GET") return jsonResponse({ subdomain: "personal-example" });
@@ -230,6 +252,8 @@ test("updates an existing personal Worker in place so new publishing limits take
       const module = await (form.get("index.js") as File).text();
       const metadata = JSON.parse(String(form.get("metadata")));
       assert.equal(metadata.bindings.find((binding: any) => binding.name === "PUBLISH_NOTE_VERSION").text, pluginVersion);
+      assert.equal(metadata.bindings.find((binding: any) => binding.name === "DB").id, "d1-uuid");
+      assert.deepEqual(metadata.tags, ["one-click-publish", "team-blue"]);
       assert.doesNotMatch(module, /Account site limit exceeded|MAX_SITE_COUNT|Account storage quota exceeded|MAX_ACCOUNT_BYTES|52428800/);
       return jsonResponse({});
     }
@@ -248,22 +272,28 @@ test("updates an existing personal Worker in place so new publishing limits take
   const plugin = new PluginClass({});
   plugin.data = {
     language: "en", cloudflareMode: "self", apiBaseUrl: "https://note.openstaff.dev",
-    deploymentWorkerUrl: "https://publish-note.personal-example.workers.dev", deploymentOriginUrl: "https://publish-note.personal-example.workers.dev",
-    deploymentWorkerName: "publish-note", selfPublishToken: "pn_old_token", publishToken: "pn_old_token",
+    deploymentWorkerUrl: "https://notes.personal-example.workers.dev", deploymentOriginUrl: "https://notes.personal-example.workers.dev",
+    deploymentWorkerName: "notes", selfPublishToken: "pn_old_token", publishToken: "pn_old_token",
     customDomain: "note.openstaff.dev", customDomainId: "domain-1", customDomainZoneName: "openstaff.dev", customDomainStatus: "active",
     connectionProfiles: JSON.stringify({ self: { serviceUrl: "https://note.openstaff.dev", publishToken: "pn_old_token" } }),
   };
   plugin.settings = plugin.data;
   plugin.saveData = async (data: any) => { plugin.data = JSON.parse(JSON.stringify(data)); };
 
-  assert.equal(await plugin.runDirectCloudflareDeployment(), true);
+  await assert.rejects(PluginClass.__testing.provisionPersonalCloudflare("cf-oauth-token", undefined, {
+    existingWorkerUrl: "https://notes.different-account.workers.dev",
+  }), { code: "PERSONAL_RESOURCES_UNVERIFIED" });
+  assert.equal(calls.some((call) => /^(PUT|DELETE) |^POST .*\/d1\/database$/.test(call)), false);
+  calls.length = 0;
+
+  assert.equal(await plugin.runDirectCloudflareDeployment("different"), true);
   assert.equal(plugin.settings.selfPublishToken, "pn_updated_token");
   assert.equal(plugin.settings.apiBaseUrl, "https://note.openstaff.dev");
   assert.equal(plugin.settings.customDomain, "note.openstaff.dev");
-  assert.equal(plugin.settings.deploymentWorkerUrl, "https://publish-note.personal-example.workers.dev");
-  assert.ok(calls.includes("PUT /client/v4/accounts/account-12345678/workers/scripts/publish-note"));
+  assert.equal(plugin.settings.deploymentWorkerUrl, "https://notes.personal-example.workers.dev");
+  assert.ok(calls.includes("PUT /client/v4/accounts/account-12345678/workers/scripts/notes"));
   assert.equal(calls.some((call) => call === "POST /client/v4/accounts/account-12345678/d1/database"), false);
-  assert.equal(calls.some((call) => call === "DELETE /client/v4/accounts/account-12345678/workers/scripts/publish-note"), false);
+  assert.equal(calls.some((call) => call.includes("/workers/workers")), false);
   assert.equal(calls.filter((call) => call === "oauth:revoke").length, 1);
   assert.ok(calls.includes("POST /__internal/provision/reconnect"));
 });
@@ -624,18 +654,14 @@ test("external links fall back to Electron when Obsidian does not export openExt
   assert.deepEqual(opened, ["https://publish-note.example.test/s/test"]);
 });
 
-test("personal resource names avoid every existing Worker and D1 name", () => {
+test("default name selection finds the first free name in a resource namespace", () => {
   const { PluginClass } = loadPlugin();
-  const { __testing } = PluginClass;
-  const names = __testing.choosePersonalCloudflareNames(
+  const { choosePersonalCloudflareName } = PluginClass.__testing;
+  assert.equal(choosePersonalCloudflareName(
     "account-12345678",
     ["publish-note", "publish-note-account", "publish-note-account-2"],
-    ["publish-note-account", "publish-note-account-2"],
-  );
-  assert.deepEqual(JSON.parse(JSON.stringify(names)), { worker: "publish-note", d1: "publish-note-account-3" });
-
-  const workerCollision = __testing.choosePersonalCloudflareNames("account-12345678", [], ["publish-note"]);
-  assert.deepEqual(JSON.parse(JSON.stringify(workerCollision)), { worker: "publish-note-account", d1: "publish-note" });
+  ), "publish-note-account-3");
+  assert.equal(choosePersonalCloudflareName("account-12345678", ["publish-note-account"]), "publish-note");
 });
 
 test("personal deployment reuses a recognized historical One-Click Publish D1 and reconnects its account", async () => {
@@ -653,10 +679,15 @@ test("personal deployment reuses a recognized historical One-Click Publish D1 an
     if (path.endsWith("/accounts")) return jsonResponse([{ id: "account-12345678", name: "Personal" }]);
     if (path.endsWith("/d1/database") && method === "GET") return jsonResponse([{ uuid: "historical-db", name: "publish-note-417f3533" }]);
     if (path.endsWith("/workers/scripts") && method === "GET") return jsonResponse([{ id: "publish-note-417f3533" }]);
+    if (path.endsWith("/workers/scripts/publish-note-417f3533/settings")) return jsonResponse({ bindings: [
+      { name: "DB", type: "d1", id: "historical-db" },
+      { name: "PUBLIC_BASE_URL", type: "plain_text", text: "https://publish-note-417f3533.personal-example.workers.dev" },
+    ] });
     if (path.endsWith("/d1/database/historical-db/query") && method === "POST") {
       const sql = JSON.parse(String(init.body || "{}")).sql || "";
       if (sql.includes("sqlite_master")) return jsonResponse([{ success: true, results: requiredTables.map((name) => ({ name })) }]);
       if (sql.includes("PRAGMA table_info")) return jsonResponse([{ success: true, results: [{ name: "data" }] }]);
+      if (sql.startsWith("SELECT consumed_at")) return jsonResponse([{ success: true, results: [{ consumed_at: "2026-09-15" }] }]);
       return jsonResponse([{ success: true }]);
     }
     if (path.endsWith("/workers/subdomain") && method === "GET") return jsonResponse({ subdomain: "personal-example" });
@@ -673,7 +704,7 @@ test("personal deployment reuses a recognized historical One-Click Publish D1 an
     throw new Error(`Unexpected Cloudflare request: ${method} ${url}`);
   };
   const { PluginClass } = loadPlugin({ fetchImpl: fakeFetch });
-  const result = await PluginClass.__testing.provisionPersonalCloudflare("test-token");
+  const result = await PluginClass.__testing.provisionPersonalCloudflare("test-token", undefined, { workerName: "new-name" });
   assert.equal(result.serviceUrl, "https://publish-note-417f3533.personal-example.workers.dev");
   assert.equal(result.publishToken, "pn_reconnected");
   assert.equal(calls.some((call) => call === "POST /client/v4/accounts/account-12345678/d1/database"), false);
@@ -694,15 +725,35 @@ test("personal deployment creates only the missing resource when a Worker or D1 
       name: "missing Worker",
       databases: [{ uuid: "historical-db", name: "publish-note-417f3533" }],
       workers: [],
+      databaseWorkerName: "",
       expectedWorker: "publish-note-417f3533",
       expectedDatabase: "historical-db",
       initPath: "/__internal/provision/reconnect",
     },
     {
-      name: "missing D1",
+      name: "missing custom Worker",
+      databases: [{ uuid: "historical-db", name: "publish-note" }],
+      workers: [],
+      databaseWorkerName: "notes",
+      expectedWorker: "notes",
+      expectedDatabase: "historical-db",
+      initPath: "/__internal/provision/reconnect",
+    },
+    {
+      name: "first-time deployment interrupted before Worker creation",
+      databases: [{ uuid: "historical-db", name: "publish-note" }],
+      workers: [],
+      databaseWorkerName: "notes",
+      expectedWorker: "notes",
+      expectedDatabase: "historical-db",
+      initPath: "/__internal/provision/initialize",
+    },
+    {
+      name: "missing custom D1",
       databases: [],
-      workers: [{ id: "publish-note" }],
-      expectedWorker: "publish-note",
+      workers: [{ id: "notes", tags: ["one-click-publish"] }],
+      databaseWorkerName: "",
+      expectedWorker: "notes",
       expectedDatabase: "created-db",
       initPath: "/__internal/provision/initialize",
     },
@@ -718,13 +769,25 @@ test("personal deployment creates only the missing resource when a Worker or D1 
       if (path.endsWith("/d1/database") && method === "GET") return jsonResponse(scenario.databases);
       if (path.endsWith("/d1/database") && method === "POST") return jsonResponse({ uuid: "created-db" });
       if (path.endsWith("/workers/scripts") && method === "GET") return jsonResponse(scenario.workers);
+      if (path.endsWith("/workers/scripts/notes/settings")) return jsonResponse({ bindings: [{ name: "DB", type: "d1", database_id: "missing-db" }] });
+      if (path.endsWith("/d1/database/missing-db") && method === "GET") return new Response("Not found", { status: 404 });
+      if (path.endsWith("/workers/workers") && method === "POST") return jsonResponse({ id: "new-worker-uuid", name: scenario.expectedWorker });
       if (path.endsWith("/d1/database/historical-db/query") && method === "POST") {
         const sql = JSON.parse(String(init.body || "{}")).sql || "";
-        if (sql.includes("sqlite_master")) return jsonResponse([{ success: true, results: requiredTables.map((name) => ({ name })) }]);
+        const tables = scenario.databaseWorkerName
+          ? scenario.initPath.endsWith("/initialize") ? ["one_click_publish_deployment"] : [...requiredTables, "one_click_publish_deployment"]
+          : requiredTables;
+        if (sql.includes("sqlite_master")) return jsonResponse([{ success: true, results: tables.map((name) => ({ name })) }]);
         if (sql.includes("PRAGMA table_info")) return jsonResponse([{ success: true, results: [{ name: "data" }] }]);
+        if (sql.startsWith("SELECT worker_name")) return jsonResponse([{ success: true, results: [{ worker_name: scenario.databaseWorkerName }] }]);
+        if (sql.startsWith("SELECT consumed_at")) return jsonResponse([{ success: true, results: [{ consumed_at: "2026-09-15" }] }]);
         return jsonResponse([{ success: true }]);
       }
-      if (path.includes("/d1/database/") && path.endsWith("/query") && method === "POST") return jsonResponse([{ success: true }]);
+      if (path.endsWith("/d1/database/created-db/query") && method === "POST") {
+        const { sql, params } = JSON.parse(String(init.body));
+        if (sql.startsWith("INSERT INTO one_click_publish_deployment")) return jsonResponse([{ success: true, results: [{ worker_name: params[0] }] }]);
+        return jsonResponse([{ success: true }]);
+      }
       if (path.endsWith("/workers/subdomain") && method === "GET") return jsonResponse({ subdomain: "personal-example" });
       if (path.endsWith("/subdomain") && method === "POST") return jsonResponse({ enabled: true });
       if (path.includes("/workers/scripts/") && method === "PUT") {
@@ -734,7 +797,7 @@ test("personal deployment creates only the missing resource when a Worker or D1 
         assert.equal(metadata.bindings.find((binding: any) => binding.name === "DB").id, scenario.expectedDatabase, scenario.name);
         return jsonResponse({});
       }
-    if (path === "/healthz") return new Response(JSON.stringify({ status: "ok", service: "publish-note", version: pluginVersion }));
+      if (path === "/healthz") return new Response(JSON.stringify({ status: "ok", service: "publish-note", version: pluginVersion }));
       if (path === scenario.initPath) return new Response(JSON.stringify({ accountId: "target-account", publishToken: "pn_personal_token" }), { status: 201 });
       if (path.endsWith("/secrets/BOOTSTRAP_SECRET") && method === "DELETE") return jsonResponse({});
       throw new Error(`Unexpected Cloudflare request: ${method} ${url}`);
@@ -742,7 +805,8 @@ test("personal deployment creates only the missing resource when a Worker or D1 
     const { PluginClass } = loadPlugin({ fetchImpl: fakeFetch });
     const result = await PluginClass.__testing.provisionPersonalCloudflare("test-token");
     assert.equal(result.serviceUrl, `https://${scenario.expectedWorker}.personal-example.workers.dev`, scenario.name);
-    assert.equal(calls.includes("POST /client/v4/accounts/account-12345678/d1/database"), scenario.name === "missing D1", scenario.name);
+    assert.equal(calls.includes("POST /client/v4/accounts/account-12345678/d1/database"), scenario.databases.length === 0, scenario.name);
+    assert.equal(calls.includes("POST /client/v4/accounts/account-12345678/workers/workers"), scenario.workers.length === 0, scenario.name);
     assert.ok(calls.includes(`PUT /client/v4/accounts/account-12345678/workers/scripts/${scenario.expectedWorker}`), scenario.name);
     assert.ok(calls.includes(scenario.initPath === "/__internal/provision/reconnect" ? "POST /__internal/provision/reconnect" : "POST /__internal/provision/initialize"), scenario.name);
   }
@@ -859,7 +923,9 @@ test("a failed personal deployment cleans only resources created in this run", a
     if (path.endsWith("/d1/database") && method === "POST") return jsonResponse({ uuid: "d1-created" });
     if (path.endsWith("/workers/scripts") && method === "GET") return jsonResponse([]);
     if (path.endsWith("/workers/subdomain")) return jsonResponse({ subdomain: "personal-example" });
+    if (path.endsWith("/workers/workers") && method === "POST") return jsonResponse({ name: "publish-note", id: "worker-created" });
     if (path.endsWith("/workers/scripts/publish-note") && method === "PUT") return new Response(JSON.stringify({ success: false, errors: [{ message: "simulated upload failure" }] }), { status: 400 });
+    if (path.endsWith("/workers/workers/worker-created") && method === "DELETE") return jsonResponse({});
     if (path.endsWith("/d1/database/d1-created") && method === "DELETE") return jsonResponse({});
     throw new Error(`Unexpected Cloudflare request: ${method} ${url}`);
   };
@@ -890,6 +956,7 @@ test("a failed personal deployment cleans only resources created in this run", a
   assert.equal(plugin.settings.publishToken, "pn_old_token");
   assert.doesNotMatch(JSON.stringify(plugin.settings), /cf-oauth-token/);
   assert.equal(calls.some((call) => call.includes("/r2/")), false);
+  assert.ok(calls.includes("DELETE /client/v4/accounts/account-12345678/workers/workers/worker-created"));
   assert.ok(calls.includes("DELETE /client/v4/accounts/account-12345678/d1/database/d1-created"));
   assert.equal(calls.includes("DELETE /client/v4/accounts/account-12345678/workers/scripts/publish-note"), false);
   assert.equal(calls.filter((call) => call === "oauth:revoke").length, 1);
@@ -1070,17 +1137,60 @@ function provisioningFixture(failStage = "", cleanupFails = false) {
     if (method === "DELETE") return cleanupFails && !path.includes("secrets/") ? new Response("Forbidden", { status: 403 }) : path.includes("secrets/") && failStage === "bootstrap_cleanup" ? failure() : jsonResponse({});
     if (path === "/client/v4/accounts") return jsonResponse([{ id: "account-123" }]);
     if (path === "/d1/database") return method === "GET" ? jsonResponse([]) : failStage === "database" ? failure() : jsonResponse({ uuid: "created-db" });
-    if (path === "/workers/scripts") return jsonResponse([]);
+    if (path === "/workers/scripts") {
+      const occupiedName = { listed_collision: "notes", default_collision: "publish-note" }[failStage];
+      return jsonResponse(occupiedName ? [{ id: occupiedName }] : []);
+    }
+    if (path === "/workers/scripts/publish-note/settings") return jsonResponse({ bindings: [] });
     if (path === "/workers/subdomain") return failStage === "subdomain" ? failure() : jsonResponse({ subdomain: "example" });
-    if (path === "/workers/scripts/publish-note") return ["worker_upload", "unknown_upload"].includes(failStage) ? failure() : jsonResponse({});
+    if (path === "/workers/workers" && method === "POST") {
+      return failStage === "concurrent_collision" ? new Response("Conflict", { status: 409 }) : jsonResponse({ id: "created-worker", name: JSON.parse(String(init.body)).name });
+    }
+    if (/^\/workers\/scripts\/[^/]+$/.test(path) && method === "PUT") return ["worker_upload", "unknown_upload"].includes(failStage) ? failure() : jsonResponse({});
     if (path.endsWith("/subdomain")) return failStage === "worker_enable" ? failure() : jsonResponse({ enabled: true });
-    if (path.endsWith("/query")) return jsonResponse([{ success: failStage !== "migration" }]);
+    if (path.endsWith("/query")) {
+      const { sql, params } = JSON.parse(String(init.body));
+      return jsonResponse([{ success: failStage !== "migration", results: sql.startsWith("INSERT INTO one_click_publish_deployment") ? [{ worker_name: params[0] }] : [] }]);
+    }
     if (path === "/healthz") return new Response(JSON.stringify({ status: "ok", service: failStage === "ready_check" ? "wrong-service" : "publish-note", version: pluginVersion }));
     if (path === "/__internal/provision/initialize") return failStage === "initialize" ? new Response("Claim consumed", { status: 403 }) : new Response('{"publishToken":"pn_test"}', { status: 201 });
     throw new Error(`Unexpected request: ${method} ${path}`);
   };
   return { calls, respond };
 }
+
+test("a blank Worker name still deploys to the default publish-note hostname", async () => {
+  for (const [collision, name] of [["", "publish-note"], ["default_collision", "publish-note-account"]]) {
+    const fixture = provisioningFixture(collision);
+    const { PluginClass } = loadPlugin({ fetchImpl: fixture.respond });
+    const connection = await PluginClass.__testing.provisionPersonalCloudflare("test-token", undefined, { workerName: " " });
+    assert.equal(connection.workerName, name);
+    assert.equal(connection.serviceUrl, `https://${name}.example.workers.dev`);
+    if (collision) assert.equal(fixture.calls.includes("PUT /workers/scripts/publish-note"), false);
+  }
+});
+
+test("invalid Worker names stop before OAuth or Cloudflare requests", async () => {
+  const { PluginClass, notices } = loadPlugin({ requestImpl: async () => assert.fail("No Cloudflare request expected"), openExternal: () => assert.fail("No OAuth expected") });
+  const plugin = new PluginClass({});
+  const invalidNames = ["Notes", "notes.example", "https://notes", "-notes", "notes-", "two_words", "a".repeat(64)];
+  for (const name of invalidNames) {
+    assert.equal(await plugin.deployToCloudflare(name), false);
+    assert.match(notices.at(-1) || "", /1–63 lowercase/);
+    await assert.rejects(PluginClass.__testing.provisionPersonalCloudflare("test-token", undefined, { workerName: name }), { code: "INVALID_WORKER_NAME" });
+  }
+});
+
+test("an occupied custom Worker name never uploads or deletes the existing Worker", async () => {
+  for (const collision of ["listed_collision", "concurrent_collision"]) {
+    const fixture = provisioningFixture(collision);
+    const { PluginClass } = loadPlugin({ fetchImpl: fixture.respond });
+    await assert.rejects(PluginClass.__testing.provisionPersonalCloudflare("test-token", undefined, { workerName: "notes" }), { code: "WORKER_NAME_TAKEN" });
+    assert.equal(fixture.calls.some((call) => /^(PUT|DELETE) \/workers\//.test(call)), false);
+    assert.equal(fixture.calls.includes("POST /d1/database"), collision === "concurrent_collision");
+    assert.equal(fixture.calls.includes("DELETE /d1/database/created-db"), collision === "concurrent_collision");
+  }
+});
 
 test("every definite provisioning failure only cleans confirmed resources in dependency order", async () => {
   const stages = ["database", "subdomain", "worker_upload", "worker_enable", "migration", "ready_check", "initialize", "bootstrap_cleanup"];
@@ -1089,7 +1199,7 @@ test("every definite provisioning failure only cleans confirmed resources in dep
     const { PluginClass } = loadPlugin({ fetchImpl: fixture.respond });
     await assert.rejects(PluginClass.__testing.provisionPersonalCloudflare("test-token"), (error: any) => error.stage === stage && !error.cleanupIncomplete);
     const deletions = fixture.calls.filter((call) => call.startsWith("DELETE") && !call.includes("secrets/"));
-    const expected = stage === "database" ? [] : ["subdomain", "worker_upload"].includes(stage) ? ["DELETE /d1/database/created-db"] : ["DELETE /workers/scripts/publish-note", "DELETE /d1/database/created-db"];
+    const expected = stage === "database" ? [] : stage === "subdomain" ? ["DELETE /d1/database/created-db"] : ["DELETE /workers/workers/created-worker", "DELETE /d1/database/created-db"];
     assert.deepEqual(deletions, expected, stage);
     assert.ok(fixture.calls.filter((call) => call === "POST /__internal/provision/initialize").length <= 1);
   }

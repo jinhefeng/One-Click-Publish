@@ -34,13 +34,15 @@ Then open **Settings → Community plugins** and enable **One-Click Publish**.
 ## Quick start
 
 1. On Obsidian desktop, open **Settings → Community plugins → One-Click Publish**.
-2. Click **Deploy to my Cloudflare** and complete the one-time Cloudflare authorization.
+2. Optionally enter a **Worker name**, then click **Deploy to my Cloudflare** and complete the one-time authorization.
 3. Open the Markdown note you want to publish.
 4. Optionally enter a root domain or subdomain from the same Cloudflare account under **Custom domain**, then click **Bind domain**.
 5. Choose **One-Click Publish** from the command palette or the note's context menu.
 6. Open the copied link or find it in the note frontmatter.
 
 The first deployment creates a private Worker and D1 database in your Cloudflare account. The plugin stores only the Worker URL and scoped Publish Token in the Vault after deployment. The Cloudflare access token is used in memory and revoked after setup.
+
+For a new deployment, enter `notes` to use `https://notes.<account-subdomain>.workers.dev`. Use 1–63 lowercase letters, digits or hyphens, with a letter or digit at both ends. Leave the field blank to use `publish-note` when available. If your chosen name is taken, choose another. Reconnecting and updating use the existing Worker address.
 
 After setup, include this plugin's settings when syncing the Vault to another device. Notes-only sync does not transfer the publishing connection.
 
